@@ -863,9 +863,12 @@ def calculation_loop():
 
             t_arr = np.asarray(times, dtype=float)
             d_arr = np.asarray(strain, dtype=float)
-            current_strain_data = (t_arr, d_arr)
 
             with lock:
+                if not source_arbiter.should_commit_calculation_result(connection_phase, current_map, mp):
+                    loading = False
+                    continue
+                current_strain_data = (t_arr, d_arr)
                 current_skillset_data = (details["rating_raw"], details["skillsets_raw"])
 
             dan_label, dan_numeric = get_dan_from_diff(rating)
@@ -883,23 +886,36 @@ def calculation_loop():
             loading = False
             last_state = state
 
-            if current_mode == MODE_FULL:
-                root.after(0, lambda _t=t_arr, _d=d_arr: graph.set_data(_t, _d))
-                root.after(0, lambda: graph.set_color(current_bar_color))
-                root.after(0, graph.show)
-            set_dan_text(dan_label, dan_numeric)
+            def _apply_calc_ui(_t=t_arr, _d=d_arr, _mp=mp, _lbl=dan_label, _num=dan_numeric):
+                if not source_arbiter.should_commit_calculation_result(connection_phase, current_map, _mp):
+                    return
+                if current_mode == MODE_FULL:
+                    graph.set_data(_t, _d)
+                    graph.set_color(current_bar_color)
+                    graph.show()
+                update_dan_text(_lbl, _num)
+
+            root.after(0, _apply_calc_ui)
 
         except Exception as e:
             loading = False
+            with lock:
+                if not source_arbiter.should_commit_calculation_result(connection_phase, current_map, mp):
+                    continue
+                current_skillset_data = None
+                current_strain_data = None
             last_state = state
             print("Calculation error:", e)
             _last_dan_label = "Invalid Beatmap"
             _last_dan_numeric = ""
-            with lock:
-                current_skillset_data = None
-                current_strain_data = None
-            root.after(0, _clear_invalid_ui)
-            set_dan_text("Invalid Beatmap", "")
+
+            def _apply_err_ui(_mp=mp):
+                if not source_arbiter.should_commit_calculation_result(connection_phase, current_map, _mp):
+                    return
+                _clear_invalid_ui()
+                update_dan_text("Invalid Beatmap", "")
+
+            root.after(0, _apply_err_ui)
 
         time.sleep(0.1)
 

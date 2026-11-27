@@ -8,6 +8,7 @@ from source_arbiter import (
     SourceArbiter,
     compute_interlude_chart,
     effective_ln_state,
+    should_commit_calculation_result,
     should_mark_pause,
 )
 
@@ -109,3 +110,14 @@ def test_interlude_pause_rules():
         pause_detect_s=0.25,
     )
     assert clear2 is True and add2 is False
+
+
+def test_stale_calculation_rejected_after_source_switch():
+    calc_map = ("interlude", r"D:\Games\Interlude-win64", "HASH1", "", 4, False, True)
+    # Source switched away via M -> connection_phase="connecting", current_map=None
+    assert should_commit_calculation_result("connecting", None, calc_map) is False
+    # Different map selected while previous calculation was running
+    other_map = ("interlude", r"D:\Games\Interlude-win64", "HASH2", "", 4, False, True)
+    assert should_commit_calculation_result("ready", other_map, calc_map) is False
+    # Matching ready state commits cleanly
+    assert should_commit_calculation_result("ready", calc_map, calc_map) is True

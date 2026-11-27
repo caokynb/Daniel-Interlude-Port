@@ -90,6 +90,15 @@ def should_mark_pause(
     return False, False
 
 
+def should_commit_calculation_result(
+    connection_phase: str,
+    active_map: Any,
+    calc_map: Any,
+) -> bool:
+    """Reject stale calculation results if the source disconnected or map changed mid-run."""
+    return connection_phase == "ready" and active_map == calc_map
+
+
 def compute_interlude_chart(
     game_dir: str,
     chart_hash: str,
