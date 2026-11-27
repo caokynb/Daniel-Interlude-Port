@@ -75,18 +75,33 @@ def _apply_rate(t, rate):
     return t if rate == 1.0 else int(math.floor(t / rate))
 
 
-def preprocess_file(file_path, rate):
-    """Read notes as (column, head, tail) with the rate applied; tail is -1 for a tap."""
+def _parse_osu_notes(file_path):
+    """Parse an .osu file and return (keycount, raw_notes) as [(col, head, tail)]."""
     p_obj = osu_parser.parser(file_path)
     p_obj.process()
     p = p_obj.get_parsed_data()
 
-    note_seq = []
-    for k, h, e, typ in zip(p[1], p[2], p[3], p[4]):
-        t = _apply_rate(e, rate) if typ & LN_TYPE_FLAG else -1
-        note_seq.append((k, _apply_rate(h, rate), t))
+    raw_notes = [
+        (k, h, e if (typ & LN_TYPE_FLAG) else -1)
+        for k, h, e, typ in zip(p[1], p[2], p[3], p[4])
+    ]
+    return p[0], raw_notes
+
+
+def _prepare_note_seq(raw_notes, rate=1.0, ln=True):
+    """Apply clock rate and LN handling, returning notes sorted by (head, column)."""
+    note_seq = [
+        (col, _apply_rate(head, rate), _apply_rate(tail, rate) if (ln and tail >= 0) else -1)
+        for col, head, tail in raw_notes
+    ]
     note_seq.sort(key=lambda n: (n[1], n[0]))
-    return p[0], note_seq
+    return note_seq
+
+
+def preprocess_file(file_path, rate):
+    """Read notes as (column, head, tail) with the rate applied; tail is -1 for a tap."""
+    keycount, raw_notes = _parse_osu_notes(file_path)
+    return keycount, _prepare_note_seq(raw_notes, rate=rate, ln=True)
 
 
 # --- XDC1 ---
@@ -190,13 +205,17 @@ def smooth_D_for_graph(all_corners, D_all, note_seq):
 
 # --- Main Entry Point ---
 
-def calculate(file_path, rate=1.0, ln=True):
-    """Return (dan, grid times, graph strain, details). ln=False reads long notes as taps."""
-    K, note_seq = preprocess_file(file_path, rate)
-    if not ln:
-        note_seq = [(k, h, -1) for k, h, _ in note_seq]
-    if K != 4:
-        raise ValueError(f"XDC1 is 4k only (keycount={K})")
+def calculate_notes(
+    raw_notes: list[tuple[int, int, int]],
+    keycount: int,
+    rate: float = 1.0,
+    ln: bool = True,
+) -> tuple[float, np.ndarray, np.ndarray, dict]:
+    """Return (dan, grid times, graph strain, details) for raw (col, head_ms, tail_ms) notes."""
+    if keycount != 4:
+        raise ValueError(f"XDC1 is 4k only (keycount={keycount})")
+
+    note_seq = _prepare_note_seq(raw_notes, rate=rate, ln=ln)
     if len(note_seq) < 2:
         raise ValueError("Not enough notes")
 
@@ -219,3 +238,9 @@ def calculate(file_path, rate=1.0, ln=True):
             "skillsets_raw": result["skillsets_raw"],
         },
     )
+
+
+def calculate(file_path, rate=1.0, ln=True):
+    """Return (dan, grid times, graph strain, details). ln=False reads long notes as taps."""
+    keycount, raw_notes = _parse_osu_notes(file_path)
+    return calculate_notes(raw_notes, keycount, rate=rate, ln=ln)
