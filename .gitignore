@@ -1,0 +1,12 @@
+.superpowers/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+InterludeReader/bin/
+InterludeReader/obj/
+InterludeReader.Tests/bin/
+InterludeReader.Tests/obj/
+assets/InterludeReader/
+dist/
+build/
