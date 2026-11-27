@@ -1,19 +1,15 @@
-# Daniel — Interlude Edition
+# Daniel — Interlude port
 
 > **A live 4K Dan & skillset overlay for [Interlude (YAVSRG)](https://yavsrg.net/)**, ported from [TheBagelOfMan/Daniel](https://github.com/TheBagelOfMan/Daniel).
 
-This fork extends the original **Daniel** overlay to support **Interlude** as a live source alongside osu!mania, with no game file modifications and no administrator privileges required.
+This fork extends the original **Daniel** overlay to support **Interlude** as a live source alongside osu!mania.
 
 ---
 
 ## Features
 
-- 🎮 **Interlude support** — reads the currently playing chart directly from game memory (modded notes included)
-- 🎯 **osu!mania support** — original Daniel behaviour via `tosu` / `osu_memory`, fully preserved
-- 🔄 **Auto source switching** — idle osu! automatically yields to Interlude; press `M` to cycle manually
-- ⏪ **Replay-aware rate** — when watching a replay in Interlude, the overlay uses the replay's original rate (not playback speed)
-- 🚫 **NoLN mode** — press `N` to treat all long notes as taps without touching your in-game LN setting
-- 📊 **Live skillset graph** — Jacks, Chordstream, Stream, Stamina, Technical, LN, and overall rating
+- **Source switching** — idle osu! automatically yields to Interlude; press `M` to cycle manually
+- **Replay rate** — when watching a replay in Interlude, the overlay uses the replay's original rate (not playback speed)
 
 ---
 
@@ -69,18 +65,6 @@ run_daniel.bat --console
 ```
 
 The overlay window opens automatically. It will show a **"Waiting…"** screen until a supported game is detected.
-
----
-
-## Interlude path configuration
-
-By default the overlay looks for Interlude at `D:\Games\Interlude-win64`.
-
-If your Interlude is installed elsewhere, open `src/source_arbiter.py` and change:
-
-```python
-INTERLUDE_DEFAULT_DIR = r"D:\Games\Interlude-win64"
-```
 
 ---
 
