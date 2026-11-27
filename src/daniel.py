@@ -11,7 +11,9 @@ import numpy as np
 import websocket
 
 import algorithm
+import interlude_memory
 import osu_memory
+import source_arbiter
 from graph_fast import FastGraph
 
 
@@ -162,7 +164,17 @@ _last_loading_dot = 0.0
 current_strain_data = None
 current_skillset_data = None
 connection_phase = "connecting"
-source_name = "tosu"  # who is feeding map data: "tosu" or "osu!"
+source_name = "tosu"  # who is feeding map data: "tosu", "osu!", or "Interlude"
+arbiter = source_arbiter.SourceArbiter()
+current_no_ln = False
+current_interlude_notes = None
+current_screen_type = None
+current_map_title = ""
+_active_tosu_ws = None
+_source_switch_event = threading.Event()
+_tosu_idle_until = 0.0
+_osu_reader = osu_memory.StableReader() if osu_memory.AVAILABLE else None
+_interlude_reader = interlude_memory.InterludeReader()
 
 _last_dan_label = "."
 _last_dan_numeric = ""
@@ -289,12 +301,13 @@ def _draw_connection_screen():
         return
 
     if connection_phase == "connecting":
-        label = "Waiting for osu!..."
+        target = arbiter.mode.capitalize() if arbiter.mode != "auto" else "osu! / Interlude"
+        label = f"Waiting for {target}..."
     else:
         label = f"{source_name} connected - waiting for map data"
 
     cx, cy = MODE_WIDTHS[current_mode] // 2, MODE_HEIGHTS[current_mode] // 2
-    note = "osu!lazer needs tosu running" if connection_phase == "connecting" else None
+    note = f"Source: {arbiter.mode.capitalize()} | M: switch | L: LN"
     title = canvas.create_text(
         cx, cy - (16 if note else 0),
         text=label, fill="#AAAAAA",
@@ -476,8 +489,8 @@ def draw_ln_label():
     """Draw LN on/off on the skillset row, right-aligned; L toggles it."""
     if current_mode == MODE_COMPACT:
         return []
-    label = "LN on" if ln_enabled else "LN off"
-    fill = "#FFFFFF" if ln_enabled else "#888888"
+    eff_ln, label = source_arbiter.effective_ln_state(ln_enabled, current_no_ln)
+    fill = "#FFFFFF" if eff_ln else "#888888"
     y = _get_text_y_offset() + 80
     return draw_text(MODE_WIDTHS[current_mode] - 14, y, label, fill, FONT_SKILLSET, anchor="e")
 
@@ -488,6 +501,29 @@ def toggle_ln(event=None):
     print(f"[LN] {'On' if ln_enabled else 'Off'}")
     if connection_phase == "ready":
         update_dan_text(_last_dan_label, _last_dan_numeric)
+
+
+def cycle_source_mode(event=None):
+    global connection_phase, last_state, _paused, current_map, current_no_ln, current_interlude_notes, current_screen_type
+    new_mode = arbiter.cycle_mode()
+    print(f"[SourceMode] Switched to {new_mode}")
+    with lock:
+        current_map = None
+        current_no_ln = False
+        current_interlude_notes = None
+        current_screen_type = None
+    last_state = None
+    _paused = False
+    connection_phase = "connecting"
+    _clear_normal_ui()
+    _draw_connection_screen()
+    _source_switch_event.set()
+    ws = _active_tosu_ws
+    if ws is not None:
+        try:
+            ws.close()
+        except Exception:
+            pass
 
 
 def set_dan_text(label, numeric):
@@ -523,6 +559,8 @@ def cycle_mode(event=None):
 root.bind("<Tab>", cycle_mode)
 root.bind("<l>", toggle_ln)
 root.bind("<L>", toggle_ln)
+root.bind("<m>", cycle_source_mode)
+root.bind("<M>", cycle_source_mode)
 
 
 # --- Tick loop ---
@@ -582,20 +620,150 @@ def on_message(ws_app, msg):
         pass
 
 
-def handle_state(d):
-    """Handle one update from tosu's v2 API, or the memory reader in the same shape."""
+def _apply_playback_timing(
+    new_map,
+    new_rate,
+    new_time,
+    source_kind,
+    screen_type=None,
+    no_ln=False,
+    interlude_notes=None,
+    map_title="",
+):
     global current_map, current_rate, current_song_time_ms
     global _ws_receive_time, _ws_song_time_ms, _prev_song_time_ms, _prev_receive_time
-    global connection_phase, last_state, _last_message_time
-    global _paused, _pause_time_ms, _frozen_interp_ms, _time_changed_at
+    global connection_phase, _paused, _pause_time_ms, _frozen_interp_ms, _time_changed_at
+    global current_no_ln, current_interlude_notes, current_screen_type, current_map_title
+
+    now = time.monotonic()
+    with lock:
+        prev_ws_time = _ws_song_time_ms
+        current_map = new_map
+        current_rate = new_rate
+        current_song_time_ms = new_time
+        current_no_ln = bool(no_ln)
+        current_screen_type = screen_type
+        if interlude_notes is not None or source_kind != "interlude":
+            current_interlude_notes = interlude_notes
+        if map_title:
+            current_map_title = map_title
+        if new_time != _ws_song_time_ms:
+            _prev_song_time_ms = _ws_song_time_ms
+            _prev_receive_time = _ws_receive_time
+            _ws_song_time_ms = new_time
+            _ws_receive_time = now
+            _time_changed_at = now
+
+    sd = current_strain_data
+    t_max_ms = float(sd[0][-1]) if (sd is not None and len(sd[0]) > 0) else None
+    at_end = (t_max_ms is not None) and (new_time >= t_max_ms - 500)
+    time_delta = new_time - prev_ws_time
+
+    clear_markers, add_marker = source_arbiter.should_mark_pause(
+        source_kind,
+        screen_type,
+        prev_ws_time,
+        new_time,
+        now - _time_changed_at,
+        TIME_JUMP_THRESHOLD_MS,
+        PAUSE_DETECT_S,
+    )
+
+    if clear_markers and not at_end:
+        if _paused:
+            _paused = False
+            _pause_time_ms = 0
+        print(f"[Jump] Time jumped {time_delta:+.0f} ms — clearing pause markers")
+        root.after(0, graph.clear_all_pause_markers)
+    elif add_marker:
+        if not _paused and not at_end:
+            _paused = True
+            _pause_time_ms = new_time
+            _frozen_interp_ms = float(new_time)
+            print(f"[Pause] Detected at {new_time} ms")
+            root.after(0, lambda t=new_time, r=new_rate: graph.add_pause_marker(t, r))
+    elif new_time != prev_ws_time:
+        if _paused:
+            _paused = False
+            _pause_time_ms = 0
+            print(f"[Pause] Resumed at {new_time} ms")
+
+    if connection_phase != "ready":
+        connection_phase = "ready"
+        print(f"[{source_kind}] Map data received. Entering normal operation.")
+        root.after(0, _clear_connection_screen)
+
+
+def handle_state(d):
+    """Handle one update from tosu's v2 API, osu_memory, or interlude_memory."""
+    global connection_phase, last_state, _last_message_time, _tosu_idle_until
+    global current_no_ln, current_interlude_notes, current_screen_type
 
     _last_message_time = time.monotonic()
 
     try:
+        if d.get("source") == "interlude":
+            chart_hash = d.get("hash") or ""
+            if not chart_hash:
+                if connection_phase == "ready":
+                    print("[Interlude] Waiting for chart data.")
+                    last_state = None
+                    with lock:
+                        current_no_ln = False
+                        current_interlude_notes = None
+                        current_screen_type = d.get("screen_type")
+                    connection_phase = "waiting_map"
+                    root.after(0, _clear_normal_ui)
+                    root.after(0, _draw_connection_screen)
+                return
+
+            screen_type = d.get("screen_type")
+            is_replay = screen_type == 7
+            keys = int(d.get("keys") or 0)
+            mods_sig = d.get("mods_sig") or ""
+            notes = d.get("notes")
+            new_map = (
+                "interlude",
+                d.get("game_dir") or "",
+                chart_hash,
+                mods_sig,
+                keys,
+                is_replay,
+                notes is not None,
+            )
+            raw_rate = float(d.get("rate") or 1.0)
+            new_rate = round(raw_rate, 3) if raw_rate > 0 else 1.0
+            new_time = float(d.get("time_ms") or 0.0)
+            title = d.get("title") or chart_hash[:12]
+            diff = d.get("diff") or ""
+            label = f"{title} [{diff}]" if diff else title
+            _apply_playback_timing(
+                new_map,
+                new_rate,
+                new_time,
+                "interlude",
+                screen_type=screen_type,
+                no_ln=bool(d.get("no_ln")),
+                interlude_notes=notes,
+                map_title=label,
+            )
+            return
+
         folder = d.get("folders", {}).get("beatmap")
         file = d.get("files", {}).get("beatmap")
 
         if not folder or not file:
+            if (
+                source_name == "tosu"
+                and arbiter.mode == "auto"
+                and interlude_memory.find_interlude_pid() is not None
+            ):
+                _tosu_idle_until = time.monotonic() + 2.0
+                ws = _active_tosu_ws
+                if ws is not None:
+                    ws.close()
+                return
+
             if connection_phase == "ready":
                 print("[WS] osu closed — no map data.")
                 last_state = None
@@ -608,54 +776,7 @@ def handle_state(d):
         new_map = os.path.join(songs, folder, file)
         new_rate = read_rate(d)
         new_time = d.get("beatmap", {}).get("time", {}).get("live", 0)
-        now = time.monotonic()
-
-        with lock:
-            prev_ws_time = _ws_song_time_ms
-            current_map = new_map
-            current_rate = new_rate
-            current_song_time_ms = new_time
-            # a repeated time is just a sample between osu! frames (fewer when tabbed out).
-            if new_time != _ws_song_time_ms:
-                _prev_song_time_ms = _ws_song_time_ms
-                _prev_receive_time = _ws_receive_time
-                _ws_song_time_ms = new_time
-                _ws_receive_time = now
-                _time_changed_at = now
-
-        sd = current_strain_data
-        t_max_ms = float(sd[0][-1]) if (sd is not None and len(sd[0]) > 0) else None
-        at_end = (t_max_ms is not None) and (new_time >= t_max_ms - 500)
-
-        time_delta = new_time - prev_ws_time
-        jumped = abs(time_delta) > TIME_JUMP_THRESHOLD_MS and not (0 < time_delta < TIME_JUMP_THRESHOLD_MS)
-
-        if jumped and not at_end:
-            if _paused:
-                _paused = False
-                _pause_time_ms = 0
-            print(f"[Jump] Time jumped {time_delta:+.0f} ms — clearing pause markers")
-            root.after(0, graph.clear_all_pause_markers)
-
-        elif new_time == prev_ws_time:
-            # paused only once the time has held still for PAUSE_DETECT_S.
-            if not _paused and not at_end and now - _time_changed_at >= PAUSE_DETECT_S:
-                _paused = True
-                _pause_time_ms = new_time
-                _frozen_interp_ms = float(new_time)
-                print(f"[Pause] Detected at {new_time} ms")
-                root.after(0, lambda t=new_time, r=new_rate: graph.add_pause_marker(t, r))
-
-        else:
-            if _paused:
-                _paused = False
-                _pause_time_ms = 0
-                print(f"[Pause] Resumed at {new_time} ms")
-
-        if connection_phase != "ready":
-            connection_phase = "ready"
-            print("[WS] Map data received. Entering normal operation.")
-            root.after(0, _clear_connection_screen)
+        _apply_playback_timing(new_map, new_rate, new_time, "osu", no_ln=False, interlude_notes=None)
 
     except Exception:
         pass
@@ -698,11 +819,18 @@ def calculation_loop():
             continue
 
         with lock:
-            state = (current_map, current_rate, ln_enabled)
+            state = (current_map, current_rate, ln_enabled, current_no_ln)
+            notes_snap = current_interlude_notes
+            title_snap = current_map_title
 
-        mp, rate, ln = state
+        mp, rate, ln, no_ln_flag = state
 
-        if not mp or not os.path.exists(mp):
+        if not mp:
+            time.sleep(0.1)
+            continue
+
+        is_interlude = isinstance(mp, tuple) and mp[0] == "interlude"
+        if not is_interlude and not os.path.exists(mp):
             time.sleep(0.1)
             continue
 
@@ -714,13 +842,24 @@ def calculation_loop():
             loading = True
             loading_step = 0
 
-            import osu_file_parser as osu_parser
-            _p = osu_parser.parser(mp)
-            _p.process()
-            if _p.get_parsed_data()[0] != 4:
-                raise ValueError(f"Not a 4k map (keycount={_p.get_parsed_data()[0]})")
+            if is_interlude:
+                _, game_dir, chart_hash, _mods_sig, keys, is_replay, _has_notes = mp
+                eff_ln, ln_label = source_arbiter.effective_ln_state(ln, no_ln_flag)
+                rating, times, strain, details = source_arbiter.compute_interlude_chart(
+                    game_dir, chart_hash, keys, rate, eff_ln, notes=notes_snap
+                )
+                display_name = f"{title_snap}{' [Replay]' if is_replay else ''}"
+                ln_tag = ln_label
+            else:
+                import osu_file_parser as osu_parser
+                _p = osu_parser.parser(mp)
+                _p.process()
+                if _p.get_parsed_data()[0] != 4:
+                    raise ValueError(f"Not a 4k map (keycount={_p.get_parsed_data()[0]})")
 
-            rating, times, strain, details = algorithm.calculate(mp, rate, ln)
+                rating, times, strain, details = algorithm.calculate(mp, rate, ln)
+                display_name = os.path.basename(mp)
+                ln_tag = f"LN {'on' if ln else 'off'}"
 
             t_arr = np.asarray(times, dtype=float)
             d_arr = np.asarray(strain, dtype=float)
@@ -734,7 +873,7 @@ def calculation_loop():
             _last_dan_label = dan_label
             _last_dan_numeric = dan_numeric
 
-            print(f"\n[XDC1 Skillsets] {os.path.basename(mp)} [{rate:g}x] [LN {'on' if ln else 'off'}]")
+            print(f"\n[XDC1 Skillsets] {display_name} [{rate:g}x] [{ln_tag}]")
             for k, v in details["skillsets"].items():
                 print(f"{k:<10}: {v:.2f}")
             print(f"Rating    : {rating:.4f}")
@@ -834,6 +973,7 @@ def _tosu_watcher():
 
 
 def _run_tosu():
+    global _active_tosu_ws
     print("[WS] Connecting to tosu...")
     ws = websocket.WebSocketApp(
         TOSU_WS,
@@ -842,19 +982,27 @@ def _run_tosu():
         on_close=on_close,
         on_error=on_error,
     )
-    ws.run_forever()
+    _active_tosu_ws = ws
+    try:
+        ws.run_forever()
+    finally:
+        if _active_tosu_ws is ws:
+            _active_tosu_ws = None
 
 
 def _run_native(reader):
-    """Read osu! until it closes or tosu starts."""
+    """Read osu! until it closes, tosu starts, or user switches source mode."""
     on_open(None, "osu!")
     while True:
+        if arbiter.mode == "interlude" or _source_switch_event.is_set():
+            reader.detach()
+            break
         d = reader.read()
         if d is None:
             print("[osu!] osu! closed.")
             break
         handle_state(d)
-        if _tosu_up.is_set():
+        if arbiter.mode == "auto" and _tosu_up.is_set():
             print("[osu!] tosu started, switching to it.")
             reader.detach()
             break
@@ -862,23 +1010,66 @@ def _run_native(reader):
     on_close(None, None, None)
 
 
+def _run_interlude(reader):
+    """Read Interlude until it closes or user switches source mode."""
+    on_open(None, "Interlude")
+    while True:
+        if arbiter.mode == "osu" or _source_switch_event.is_set():
+            reader.detach()
+            break
+        if not reader.is_alive():
+            print("[Interlude] Interlude closed.")
+            reader.detach()
+            break
+        d = reader.read()
+        if d is not None:
+            handle_state(d)
+        time.sleep(NATIVE_POLL_S)
+    on_close(None, None, None)
+
+
 def _source_loop():
-    """Use tosu when it is running, otherwise read osu! stable's memory directly."""
+    """Arbitrate between tosu, osu! stable memory, and Interlude."""
     global connection_phase
-    reader = osu_memory.StableReader() if osu_memory.AVAILABLE else None
     _tosu_up.wait(timeout=1.0)  # let the watcher's first check land
     while True:
-        if _tosu_up.is_set():
+        _source_switch_event.clear()
+        mode = arbiter.mode
+        tosu_ready = _tosu_up.is_set() and time.monotonic() >= _tosu_idle_until
+
+        if mode in ("auto", "osu") and tosu_ready:
             _run_tosu()
             _tosu_up.clear()  # the watcher sets it again if tosu is still there
-        elif reader is not None and reader.attach():
-            _run_native(reader)
             continue
+        if mode in ("auto", "osu") and _osu_reader is not None and _osu_reader.attach():
+            _run_native(_osu_reader)
+            continue
+        if mode in ("auto", "interlude") and _interlude_reader.attach():
+            _run_interlude(_interlude_reader)
+            continue
+
         if connection_phase != "connecting":
             connection_phase = "connecting"
             root.after(0, _clear_normal_ui)
             root.after(0, _draw_connection_screen)
-        time.sleep(OSU_RECHECK_S)
+        _source_switch_event.wait(timeout=OSU_RECHECK_S)
+
+
+def _on_app_close():
+    _source_switch_event.set()
+    ws = _active_tosu_ws
+    if ws is not None:
+        try:
+            ws.close()
+        except Exception:
+            pass
+    if _osu_reader is not None:
+        _osu_reader.detach()
+    _interlude_reader.detach()
+    root.destroy()
+
+
+root.protocol("WM_DELETE_WINDOW", _on_app_close)
 
 
 # --- Boot ---
