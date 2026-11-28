@@ -1,6 +1,6 @@
 # Daniel — Interlude port
 
-> **A live 4K Dan & skillset overlay for [Interlude (YAVSRG)](https://yavsrg.net/)**, ported from [TheBagelOfMan/Daniel](https://github.com/TheBagelOfMan/Daniel).
+> **Daniel for [Interlude (YAVSRG)](https://yavsrg.net/)**, ported from [TheBagelOfMan/Daniel](https://github.com/TheBagelOfMan/Daniel).
 
 This fork extends the original **Daniel** overlay to support **Interlude** as a live source alongside osu!mania.
 
@@ -19,8 +19,6 @@ This fork extends the original **Daniel** overlay to support **Interlude** as a 
 |-----------|---------|
 | Python | 3.11+ |
 | .NET SDK | 10.0+ |
-| Interlude | Any recent build at a fixed path (default: `D:\Games\Interlude-win64`) |
-| osu! + tosu | Optional — only needed for osu!mania source |
 
 > **Windows only.** The ClrMD memory reader targets Windows x64.
 
@@ -82,59 +80,6 @@ The overlay window opens automatically. It will show a **"Waiting…"** screen u
 | **Auto** | Interlude takes priority when playing; falls back to osu! via tosu when idle |
 | **Interlude** | Always read from Interlude (osu! is ignored) |
 | **osu!** | Always read from osu! via tosu (Interlude is ignored) |
-
----
-
-## How it works
-
-```
-Interlude.exe (running)
-       │
-       │  ClrMD (read-only attach, no suspend)
-       ▼
-InterludeReader.exe   ──(JSON over stdout)──▶   src/interlude_memory.py
-                                                        │
-                                                        ▼
-                                               src/source_arbiter.py
-                                                        │
-                                               src/algorithm.py  ──▶  assets/xdc1.exe
-                                                        │
-                                                        ▼
-                                                   src/daniel.py  (Tk overlay)
-```
-
-- **InterludeReader.exe** attaches to `Interlude.exe` with ClrMD in read-only mode (no suspend, no elevation needed) and dumps the current screen state, modded chart notes, and replay rate as a JSON frame every ~100 ms.
-- **source_arbiter.py** decides which source is active, applies the NoLN override, and validates that the chart is 4K.
-- **algorithm.py** feeds the note sequence into **xdc1.exe** (the original Daniel rating engine) and parses the results.
-- **daniel.py** renders the Tk overlay window and the skillset graph.
-
----
-
-## Project structure
-
-```
-daniel-interlude/
-├── src/
-│   ├── daniel.py            # Main overlay window (Tkinter)
-│   ├── algorithm.py         # Dan/skillset calculation
-│   ├── source_arbiter.py    # Multi-source switching logic
-│   ├── interlude_memory.py  # Interlude memory reader (subprocess wrapper)
-│   ├── interlude_db.py      # charts.db BLOB decoder (read-only fallback)
-│   ├── osu_memory.py        # osu! memory reader (original Daniel)
-│   ├── osu_file_parser.py   # .osu file parser (original Daniel)
-│   ├── dan_scale.py         # Dan scale definitions (original Daniel)
-│   └── graph_fast.py        # Skillset graph renderer (original Daniel)
-├── InterludeReader/         # C# .NET 10 ClrMD bridge
-│   ├── ClrInterludeProbe.cs # Memory inspection logic
-│   ├── NotesConverter.cs    # Raw bytes → note sequence
-│   └── Program.cs           # JSON stdout emitter
-├── InterludeReader.Tests/   # xUnit tests for the bridge
-├── tests/                   # Python pytest tests
-├── assets/
-│   ├── xdc1.exe             # Rating engine (from original Daniel)
-│   └── icon.ico
-└── run_daniel.bat           # Launcher script
-```
 
 ---
 
