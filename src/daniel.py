@@ -11,6 +11,7 @@ import numpy as np
 import websocket
 
 import algorithm
+import dan_scale
 import interlude_memory
 import osu_memory
 import source_arbiter
@@ -111,30 +112,25 @@ DAN_COLORS = {
     "Theta":   "#CC00FF",
     "Iota":    "#FFFFFF",
     "Kappa":   "#FFFFFF",
+    "Lambda":  "#4dff88",
+    "Mu":      "#5aa9ff",
+    "Nu":      "#b88aff",
+    "Xi":      "#ff66cc",
+    "Omicron": "#ffe066",
+    "Pi":      "#66ffe0",
+    "Rho":     "#ff884d",
+    "Sigma":   "#a3ff4d",
+    "Tau":     "#4dd2ff",
+    "Upsilon": "#d966ff",
+    "Phi":     "#ff4d6a",
+    "Chi":     "#ffd280",
+    "Psi":     "#80ffaa",
+    "Omega":   "#ff3385",
 }
 
-# mean XDC1 rating of each dan's Dan ~ REFORM ~ songs (skillset map packs, Finalmaps, FINAL Ext).
-DAN_MEANS = {
-    "4th":     3.74,
-    "5th":     5.62,
-    "6th":     6.54,
-    "7th":     7.44,
-    "8th":     9.00,
-    "9th":     9.45,
-    "10th":    10.30,
-    "Alpha":   11.28,
-    "Beta":    12.04,
-    "Gamma":   13.11,
-    "Delta":   13.97,
-    "Epsilon": 15.12,
-    "Zeta":    15.71,
-    "Eta":     16.98,
-    "Theta":   18.21,
-    "Iota":    19.00,
-    "Kappa":   19.60,
-}
-ORDER = list(DAN_MEANS.keys())
-DAN_ORDER_START = 4
+DAN_MEANS = dan_scale.DAN_MEANS
+ORDER = dan_scale.ORDER
+DAN_ORDER_START = dan_scale.DAN_ORDER_START
 
 
 # --- State ---
@@ -922,46 +918,9 @@ def calculation_loop():
 
 # --- Dan boundary tables ---
 
-def _precompute_dan_boundaries():
-    means = [DAN_MEANS[d] for d in ORDER]
-    boundaries = []
-    for i in range(len(ORDER)):
-        mean = means[i]
-        lower = (means[i - 1] + mean) / 2 if i > 0 else mean - ((means[1] + mean) / 2 - mean)
-        upper = (mean + means[i + 1]) / 2 if i < len(means) - 1 else mean + (mean - means[i - 1]) / 2
-        boundaries.append((lower, upper))
-    return boundaries
-
-
-_DAN_BOUNDARIES = _precompute_dan_boundaries()
-
-
-def get_dan_from_diff(diff):
-    if diff < _DAN_BOUNDARIES[0][0]:
-        return f"<{ORDER[0]} Low", "N/A"
-    if diff >= _DAN_BOUNDARIES[-1][1]:
-        return "? ? ? ? ?", "N/A"
-
-    for i, dan in enumerate(ORDER):
-        lower, upper = _DAN_BOUNDARIES[i]
-        if lower <= diff < upper:
-            # half a tier either side of its mean, so the mean is always Mid.
-            mean = DAN_MEANS[dan]
-            if diff < mean:
-                t = 0.5 * (diff - lower) / (mean - lower)
-            else:
-                t = 0.5 + 0.5 * (diff - mean) / (upper - mean)
-            t = max(0.0, min(t, 1.0))
-            numeric = round(DAN_ORDER_START + i + t, 2)
-            if t < 1 / 3:
-                label = f"{dan} Low"
-            elif t < 2 / 3:
-                label = f"{dan} Mid"
-            else:
-                label = f"{dan} High"
-            return label, numeric
-
-    return "? ? ? ? ?", "N/A"
+_precompute_dan_boundaries = dan_scale.precompute_dan_boundaries
+_DAN_BOUNDARIES = dan_scale._DAN_BOUNDARIES
+get_dan_from_diff = dan_scale.get_dan_from_diff
 
 
 # --- Data sources ---
