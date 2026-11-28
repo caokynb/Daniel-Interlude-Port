@@ -56,14 +56,19 @@ This produces `assets\InterludeReader\InterludeReader.exe`, which is called auto
 run_daniel.bat
 ```
 
-Daniel launches by default as a frameless, click-through **HUD overlay** (for Borderless / Windowed games). Pass `--window` to launch as a regular window instead, or `--console` to keep a console window open:
+Daniel launches by default as a frameless, click-through **HUD overlay**. When **Interlude** is active, `DanielHook.dll` hooks `glfw3.dll`'s OpenGL `SwapBuffers` via shared memory so the HUD renders directly inside Interlude in **Windowed, Borderless, and Fullscreen** modes. Pass `--window` to run as a regular window, `--no-hook` to disable DLL injection, or `--console` to keep a console window open:
 
 ```bat
 run_daniel.bat --console
 run_daniel.bat --window
+run_daniel.bat --no-hook
 ```
 
-> **Interlude display mode:** Set Interlude to **Borderless** or **Windowed** in Settings → Display so Windows allows external overlays to render on top. True exclusive fullscreen bypasses Windows DWM composition.
+### 4. (Optional) Build the OpenGL hook DLL (already included or build with MinGW g++)
+
+```bat
+g++ -shared -O2 -std=c++17 -static -o assets/DanielHook/DanielHook.dll DanielHook/dllmain.cpp -lopengl32 -lgdi32
+```
 
 The overlay opens automatically and shows **"Waiting…"** until a supported game is detected.
 

@@ -12,6 +12,7 @@ import websocket
 
 import algorithm
 import dan_scale
+import gl_overlay
 import interlude_memory
 import osu_memory
 import source_arbiter
@@ -207,12 +208,20 @@ ln_enabled = True
 # --- Window / Overlay setup ---
 
 OVERLAY_MODE = "--window" not in sys.argv
+NO_HOOK_FLAG = "--no-hook" in sys.argv
 OVERLAY_CONFIG_PATH = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "overlay_config.json"))
 _overlay_cfg = win_overlay.load_overlay_config(OVERLAY_CONFIG_PATH)
 overlay_locked = OVERLAY_MODE
 _overlay_hwnd = 0
 _drag_offset = (0, 0)
 _topmost_keeper = win_overlay.TopmostKeeper(interval_s=0.5, burst_ticks=6)
+_shared_hud = gl_overlay.SharedHudMemory() if (OVERLAY_MODE and not NO_HOOK_FLAG) else None
+_hud_renderer = gl_overlay.HudImageRenderer(font_scale=FONT_SCALE, bg_alpha=_overlay_cfg["alpha"]) if _shared_hud else None
+_gl_hook_active = False
+_hook_shutdown_event = None
+_tk_withdrawn = False
+_gl_hud_dirty = True
+_last_live_hud_state = None
 
 if os.name == "nt" and hasattr(ctypes, "windll"):
     try:
@@ -335,7 +344,7 @@ def _get_text_y_offset():
 # --- Connection screen ---
 
 def _draw_connection_screen():
-    global _connection_items
+    global _connection_items, _gl_hud_dirty
 
     for item in _connection_items:
         canvas.delete(item)
@@ -343,6 +352,8 @@ def _draw_connection_screen():
 
     if connection_phase == "ready":
         return
+
+    _gl_hud_dirty = True
 
     if connection_phase == "connecting":
         target = arbiter.mode.capitalize() if arbiter.mode != "auto" else "osu! / Interlude"
@@ -458,20 +469,22 @@ def draw_accent_bar():
 
 
 def fade_items(text_item, bar_item, start_color, end_color, steps=14):
-    global current_bar_color
+    global current_bar_color, _gl_hud_dirty
 
     def _step(i):
-        global current_bar_color
+        global current_bar_color, _gl_hud_dirty
         if i < steps:
             color = lerp_color(start_color, end_color, i / steps)
             canvas.itemconfig(text_item, fill=color)
             canvas.itemconfig(bar_item, fill=color)
             current_bar_color = color
+            _gl_hud_dirty = True
             root.after(15, lambda: _step(i + 1))
         else:
             canvas.itemconfig(text_item, fill=end_color)
             canvas.itemconfig(bar_item, fill=end_color)
             current_bar_color = end_color
+            _gl_hud_dirty = True
             if current_mode == MODE_FULL:
                 graph.set_color(end_color)
 
@@ -479,7 +492,7 @@ def fade_items(text_item, bar_item, start_color, end_color, steps=14):
 
 
 def update_dan_text(dan_label, dan_numeric):
-    global text_items, current_bar_color
+    global text_items, current_bar_color, _gl_hud_dirty
 
     if connection_phase != "ready":
         return
@@ -551,11 +564,12 @@ def update_dan_text(dan_label, dan_numeric):
         live_ms = _frozen_interp_ms if _paused else _ws_song_time_ms
         live_rate = current_rate
     update_live_section_ui(live_ms, live_rate, force=True)
+    _gl_hud_dirty = True
 
 
 def update_live_section_ui(song_time_ms, rate, force=False):
     """Draw the live per-section Dan row for the active playback position."""
-    global live_items, _last_live_key
+    global live_items, _last_live_key, _last_live_hud_state, _gl_hud_dirty
 
     if connection_phase != "ready":
         return
@@ -568,6 +582,8 @@ def update_live_section_ui(song_time_ms, rate, force=False):
         if not force and key == _last_live_key:
             return
         _last_live_key = key
+        _last_live_hud_state = None
+        _gl_hud_dirty = True
         for item in live_items:
             canvas.delete(item)
         live_items.clear()
@@ -582,6 +598,7 @@ def update_live_section_ui(song_time_ms, rate, force=False):
     if not force and key == _last_live_key:
         return
     _last_live_key = key
+    _gl_hud_dirty = True
 
     for item in live_items:
         canvas.delete(item)
@@ -594,6 +611,7 @@ def update_live_section_ui(song_time_ms, rate, force=False):
     xpos = (bbox[2] if bbox else 64) + 8
 
     if match is None:
+        _last_live_hud_state = {"break": True}
         live_items.extend(draw_text(xpos, y, "Break", "#777777", FONT_LIVE))
         return
 
@@ -629,6 +647,14 @@ def update_live_section_ui(song_time_ms, rate, force=False):
     else:
         meta = f"[{t_start_s}-{t_end_s}]"
     live_items.extend(draw_text(MODE_WIDTHS[current_mode] - 14, y + 1, meta, "#999999", FONT_LIVE_META, anchor="e"))
+    _last_live_hud_state = {
+        "break": False,
+        "label": lbl,
+        "numeric": num,
+        "color": fill,
+        "outlined": is_outlined_text(lbl),
+        "meta": meta,
+    }
 
 
 def draw_ln_label():
@@ -711,17 +737,91 @@ def cycle_mode(event=None):
     print(f"[Mode] Switched to {MODE_NAMES[current_mode]}")
 
 
+def _sync_overlay_visibility():
+    global _tk_withdrawn, _gl_hud_dirty
+    use_gl = OVERLAY_MODE and _gl_hook_active and overlay_locked and _shared_hud is not None
+    if use_gl:
+        if not _tk_withdrawn:
+            root.withdraw()
+            _tk_withdrawn = True
+            _gl_hud_dirty = True
+    else:
+        if _shared_hud is not None:
+            _shared_hud.hide()
+        if _tk_withdrawn:
+            root.deiconify()
+            _tk_withdrawn = False
+            if OVERLAY_MODE:
+                win_overlay.apply_overlay_styles(_overlay_hwnd, click_through=overlay_locked)
+
+
+def _publish_gl_hud():
+    if _shared_hud is None or _hud_renderer is None:
+        return
+    w = MODE_WIDTHS[current_mode]
+    h = MODE_HEIGHTS[current_mode]
+    px, py = _overlay_cfg["x"], _overlay_cfg["y"]
+    if connection_phase != "ready":
+        if connection_phase == "connecting":
+            target = arbiter.mode.capitalize() if arbiter.mode != "auto" else "osu! / Interlude"
+            label = f"Waiting for {target}..."
+        else:
+            label = f"{source_name} connected - waiting for map data"
+        note = f"Source: {arbiter.mode.capitalize()} | GL Hook Active"
+        note2 = "Ctrl+Shift+M: Source | L: LN | G: Mode | O: Move"
+        rgba = _hud_renderer.render_connection(w, h, label, note, note2)
+        _shared_hud.publish(rgba, w, h, px, py, visible=True)
+        return
+
+    eff_ln, ln_lbl = source_arbiter.effective_ln_state(ln_enabled, current_no_ln)
+    sk_str = ""
+    if current_mode != MODE_COMPACT and current_skillset_data is not None:
+        top3 = get_relevant_skillsets(current_skillset_data)
+        if top3:
+            sk_str = ", ".join(k.capitalize() for k, _ in top3)
+
+    graph_rgb, sec_xs, pause_xs = (None, [], [])
+    if current_mode == MODE_FULL and _last_dan_label not in ("Invalid Beatmap", ".", "..", "..."):
+        graph_rgb, sec_xs, pause_xs = graph.get_hud_state()
+
+    rgba = _hud_renderer.render_hud(
+        width=w,
+        height=h,
+        bar_color=current_bar_color,
+        dan_label=_last_dan_label,
+        dan_numeric=_last_dan_numeric,
+        outlined=is_outlined_text(_last_dan_label),
+        is_loading=is_loading_text(_last_dan_label),
+        live_state=_last_live_hud_state,
+        skillset_str=sk_str,
+        ln_label=ln_lbl,
+        ln_enabled=eff_ln,
+        compact=(current_mode == MODE_COMPACT),
+        graph_rgb=graph_rgb,
+        graph_height=GRAPH_HEIGHT if current_mode == MODE_FULL else 0,
+        section_xs=sec_xs,
+        pause_xs=pause_xs,
+    )
+    _shared_hud.publish(rgba, w, h, px, py, visible=True)
+
+
 def toggle_overlay_lock(event=None):
-    global overlay_locked
+    global overlay_locked, _gl_hud_dirty
     if not OVERLAY_MODE:
         return
     overlay_locked = not overlay_locked
-    win_overlay.apply_overlay_styles(_overlay_hwnd, click_through=overlay_locked)
+    _sync_overlay_visibility()
+    if not _tk_withdrawn:
+        win_overlay.apply_overlay_styles(_overlay_hwnd, click_through=overlay_locked)
     if overlay_locked:
         canvas.configure(highlightthickness=0)
+        if not _tk_withdrawn:
+            _overlay_cfg["x"] = root.winfo_x()
+            _overlay_cfg["y"] = root.winfo_y()
         win_overlay.save_overlay_config(
-            OVERLAY_CONFIG_PATH, root.winfo_x(), root.winfo_y(), _overlay_cfg["alpha"]
+            OVERLAY_CONFIG_PATH, _overlay_cfg["x"], _overlay_cfg["y"], _overlay_cfg["alpha"]
         )
+        _gl_hud_dirty = True
         print("[Overlay] Locked (click-through ON)")
     else:
         canvas.configure(highlightthickness=1, highlightbackground="#888888")
@@ -742,14 +842,18 @@ def _on_drag_motion(event):
         return
     nx = event.x_root - _drag_offset[0]
     ny = event.y_root - _drag_offset[1]
+    _overlay_cfg["x"] = nx
+    _overlay_cfg["y"] = ny
     root.geometry(f"+{nx}+{ny}")
 
 
 def _on_drag_release(event):
     if not OVERLAY_MODE or overlay_locked:
         return
+    _overlay_cfg["x"] = root.winfo_x()
+    _overlay_cfg["y"] = root.winfo_y()
     win_overlay.save_overlay_config(
-        OVERLAY_CONFIG_PATH, root.winfo_x(), root.winfo_y(), _overlay_cfg["alpha"]
+        OVERLAY_CONFIG_PATH, _overlay_cfg["x"], _overlay_cfg["y"], _overlay_cfg["alpha"]
     )
 
 
@@ -776,15 +880,20 @@ root.bind("<O>", toggle_overlay_lock)
 # --- Tick loop ---
 
 def _tick():
-    global loading_step, _last_loading_dot
+    global loading_step, _last_loading_dot, _gl_hud_dirty
 
     now = time.monotonic()
 
     if OVERLAY_MODE:
-        _topmost_keeper.tick(_overlay_hwnd, now)
         _hotkey_poller.poll()
+        _sync_overlay_visibility()
+        if not _tk_withdrawn:
+            _topmost_keeper.tick(_overlay_hwnd, now)
 
     if connection_phase != "ready":
+        if OVERLAY_MODE and _gl_hook_active and overlay_locked and _gl_hud_dirty:
+            _publish_gl_hud()
+            _gl_hud_dirty = False
         root.after(16, _tick)
         return
 
@@ -812,9 +921,14 @@ def _tick():
         playback_ms = ws_time + interp_rate * (now - ws_recv)
 
     if current_mode == MODE_FULL:
-        graph.update_position(playback_ms, md)
+        if graph.update_position(playback_ms, md):
+            _gl_hud_dirty = True
 
     update_live_section_ui(playback_ms, md)
+
+    if OVERLAY_MODE and _gl_hook_active and overlay_locked and _gl_hud_dirty:
+        _publish_gl_hud()
+        _gl_hud_dirty = False
 
     root.after(16, _tick)
 
@@ -1228,19 +1342,37 @@ def _run_native(reader):
 
 def _run_interlude(reader):
     """Read Interlude until it closes or user switches source mode."""
+    global _gl_hook_active, _hook_shutdown_event, _gl_hud_dirty
+    if OVERLAY_MODE and not NO_HOOK_FLAG:
+        pid = interlude_memory.find_interlude_pid()
+        if pid:
+            _hook_shutdown_event = gl_overlay.reset_shutdown_event()
+            if gl_overlay.inject_hook(pid):
+                _gl_hook_active = True
+                _gl_hud_dirty = True
+                print(f"[GLHook] Injected DanielHook.dll into Interlude (PID {pid}).")
+                root.after(0, _sync_overlay_visibility)
+            else:
+                print("[GLHook] Injection failed — falling back to Win32 overlay.")
     on_open(None, "Interlude")
-    while True:
-        if arbiter.mode == "osu" or _source_switch_event.is_set():
-            reader.detach()
-            break
-        if not reader.is_alive():
-            print("[Interlude] Interlude closed.")
-            reader.detach()
-            break
-        d = reader.read()
-        if d is not None:
-            handle_state(d)
-        time.sleep(NATIVE_POLL_S)
+    try:
+        while True:
+            if arbiter.mode == "osu" or _source_switch_event.is_set():
+                reader.detach()
+                break
+            if not reader.is_alive():
+                print("[Interlude] Interlude closed.")
+                reader.detach()
+                break
+            d = reader.read()
+            if d is not None:
+                handle_state(d)
+            time.sleep(NATIVE_POLL_S)
+    finally:
+        _gl_hook_active = False
+        if _shared_hud is not None:
+            _shared_hud.hide()
+        root.after(0, _sync_overlay_visibility)
     on_close(None, None, None)
 
 
@@ -1272,9 +1404,17 @@ def _source_loop():
 
 
 def _on_app_close():
+    global _gl_hook_active
+    _gl_hook_active = False
+    if _shared_hud is not None:
+        _shared_hud.close()
+    gl_overlay.signal_shutdown_event(_hook_shutdown_event)
     if OVERLAY_MODE:
+        if not _tk_withdrawn:
+            _overlay_cfg["x"] = root.winfo_x()
+            _overlay_cfg["y"] = root.winfo_y()
         win_overlay.save_overlay_config(
-            OVERLAY_CONFIG_PATH, root.winfo_x(), root.winfo_y(), _overlay_cfg["alpha"]
+            OVERLAY_CONFIG_PATH, _overlay_cfg["x"], _overlay_cfg["y"], _overlay_cfg["alpha"]
         )
     _source_switch_event.set()
     ws = _active_tosu_ws

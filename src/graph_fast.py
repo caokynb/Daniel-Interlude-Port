@@ -67,6 +67,8 @@ class FastGraph:
         self._visible = True
         self._pause_line_items = []
         self._section_line_items = []
+        self._pause_xs = []
+        self._section_xs = []
 
     # --- Public API ---
 
@@ -118,7 +120,7 @@ class FastGraph:
 
     def update_position(self, song_time_ms, rate=1.0):
         if not self._visible or self._played_rgb is None or self._unplayed_rgb is None:
-            return
+            return False
 
         scale = 1.0 / rate
         adj_time = song_time_ms * scale
@@ -127,7 +129,7 @@ class FastGraph:
         split_px = max(0, min(round(PAD_X + frac * self._plot_w), self._w))
 
         if split_px == self._last_split_px:
-            return
+            return False
         self._last_split_px = split_px
 
         buf = self._composite_rgb
@@ -137,6 +139,7 @@ class FastGraph:
             buf[:, split_px:, :] = self._unplayed_rgb[:, split_px:, :]
 
         self._tk_photo.configure(data=self._ppm_header + buf.tobytes())
+        return True
 
     def add_pause_marker(self, song_time_ms, rate=1.0):
         """Add a red vertical line at the given song time. Call from main thread only."""
@@ -159,12 +162,14 @@ class FastGraph:
         )
         self.canvas.tag_raise(item, self._canvas_item)
         self._pause_line_items.append(item)
+        self._pause_xs.append(x)
 
     def clear_all_pause_markers(self):
         """Remove every pause marker line. Call from main thread only."""
         for item in self._pause_line_items:
             self.canvas.delete(item)
         self._pause_line_items.clear()
+        self._pause_xs.clear()
 
     def set_section_markers(self, sections):
         """Draw subtle vertical dividers at section boundaries on the graph."""
@@ -186,6 +191,7 @@ class FastGraph:
                 )
                 self.canvas.tag_raise(item, self._canvas_item)
                 self._section_line_items.append(item)
+                self._section_xs.append(x)
         for p_item in self._pause_line_items:
             self.canvas.tag_raise(p_item)
 
@@ -194,6 +200,11 @@ class FastGraph:
         for item in self._section_line_items:
             self.canvas.delete(item)
         self._section_line_items.clear()
+        self._section_xs.clear()
+
+    def get_hud_state(self):
+        """Return (composite_rgb, section_xs, pause_xs) for injected GL HUD rendering."""
+        return self._composite_rgb, list(self._section_xs), list(self._pause_xs)
 
     def destroy(self):
         self.clear_all_pause_markers()
