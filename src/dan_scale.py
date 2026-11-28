@@ -89,7 +89,7 @@ def to_dan(raw):
 
 
 # Mean XDC1 rating per Dan tier (4th through Kappa from upstream Daniel;
-# Lambda..Omega extend Kappa using the +0.60 top-tier step).
+# Lambda..Omega (Greek) and Aleph..Tav (Hebrew) extend Kappa using the +0.60 top-tier step).
 DAN_MEANS = {
     "4th":     3.74,
     "5th":     5.62,
@@ -122,6 +122,28 @@ DAN_MEANS = {
     "Chi":     26.80,
     "Psi":     27.40,
     "Omega":   28.00,
+    "Aleph":   28.60,
+    "Bet":     29.20,
+    "Gimel":   29.80,
+    "Dalet":   30.40,
+    "He":      31.00,
+    "Vav":     31.60,
+    "Zayin":   32.20,
+    "Chet":    32.80,
+    "Tet":     33.40,
+    "Yod":     34.00,
+    "Kaf":     34.60,
+    "Lamed":   35.20,
+    "Mem":     35.80,
+    "Nun":     36.40,
+    "Samekh":  37.00,
+    "Ayin":    37.60,
+    "Pe":      38.20,
+    "Tsadi":   38.80,
+    "Qof":     39.40,
+    "Resh":    40.00,
+    "Shin":    40.60,
+    "Tav":     41.20,
 }
 ORDER = list(DAN_MEANS.keys())
 DAN_ORDER_START = 4
