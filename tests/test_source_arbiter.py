@@ -121,3 +121,25 @@ def test_stale_calculation_rejected_after_source_switch():
     assert should_commit_calculation_result("ready", other_map, calc_map) is False
     # Matching ready state commits cleanly
     assert should_commit_calculation_result("ready", calc_map, calc_map) is True
+
+
+def test_find_active_section_and_time_formatting():
+    import source_arbiter
+
+    sections = [
+        {"start": 1000.0, "end": 10000.0, "dan": 10.5, "rating_raw": 100.0, "notes": 120, "skillset": "stream"},
+        {"start": 14000.0, "end": 24000.0, "dan": 14.2, "rating_raw": 220.0, "notes": 160, "skillset": "chordjack"},
+    ]
+    # Before first section -> None
+    assert source_arbiter.find_active_section(sections, 500.0, rate=1.0) is None
+    # At rate=1.5, song_time_ms=9000 -> adj_time=6000 -> section 0
+    hit0 = source_arbiter.find_active_section(sections, 9000.0, rate=1.5)
+    assert hit0 is not None and hit0[0] == 0 and hit0[1]["skillset"] == "stream"
+    # Break between 10000 and 14000 adj_time (18000 / 1.5 = 12000) -> None
+    assert source_arbiter.find_active_section(sections, 18000.0, rate=1.5) is None
+    # Section 1 (27000 / 1.5 = 18000) -> section 1
+    hit1 = source_arbiter.find_active_section(sections, 27000.0, rate=1.5)
+    assert hit1 is not None and hit1[0] == 1 and hit1[1]["skillset"] == "chordjack"
+
+    assert source_arbiter.format_time_ms(-500) == "0:00"
+    assert source_arbiter.format_time_ms(65400) == "1:05"

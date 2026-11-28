@@ -1401,15 +1401,27 @@ Vec release_membership(const std::vector<Note>& notes, const Vec& rel, const Vec
 // with every long note read as a tap (rice).
 
 // ratings are the displayed numbers.
+struct SectionAnalysis {
+    double start = 0.0;
+    double end = 0.0;
+    double rating = 0.0;
+    int notes = 0;
+    int top_skillset = -1;
+};
+
 struct Analysis {
     double rating = 0.0;
     double rating_rice = 0.0;   // every long note read as a tap
     std::array<double, NUM_SKILLSETS> skillsets{};
     Vec grid;                   // ms
     Vec graph;                  // strain without stamina, in points
+    std::vector<SectionAnalysis> sections;
 };
 
 constexpr double GRID_MS = 25.0;
+constexpr double SECTION_BREAK_MS = 2000.0;
+constexpr double SECTION_MAX_MS = 12000.0;
+constexpr double SECTION_MIN_NOTES = 32.0;
 
 // same column within this many ms is one note mapped twice.
 constexpr double DUP_MS = 10.0;
@@ -1503,6 +1515,79 @@ Analysis analyse(const std::vector<Note>& notes) {
         for (size_t i = 0; i < grid.size(); ++i) ws[i] = weights[i] * std::max(memberships[s][i], 0.0);
         a.skillsets[s] = rating_points(
             skillset_rating(s == SS_RELEASE ? pd : pd_rice, ws, total_w, tn, raw));
+    }
+
+    // per-section ratings: split at breaks >= SECTION_BREAK_MS and cap continuous runs to SECTION_MAX_MS.
+    std::vector<std::pair<double, double>> runs;
+    double run_start = seq[0].h;
+    double run_end = std::max(seq[0].h, seq[0].t);
+    for (size_t i = 1; i < seq.size(); ++i) {
+        const double n_end = std::max(seq[i].h, seq[i].t);
+        if (seq[i].h - run_end >= SECTION_BREAK_MS) {
+            runs.emplace_back(run_start, run_end);
+            run_start = seq[i].h;
+            run_end = n_end;
+        } else {
+            run_end = std::max(run_end, n_end);
+        }
+    }
+    runs.emplace_back(run_start, run_end);
+
+    size_t seq_cursor = 0;
+    const double map_damp = tn / (tn + NOTE_DAMP_N);
+    for (const auto& [r_start, r_end] : runs) {
+        const double dur = std::max(0.0, r_end - r_start);
+        const int chunks = dur <= SECTION_MAX_MS
+            ? 1 : std::max(1, static_cast<int>(std::ceil(dur / SECTION_MAX_MS)));
+        for (int c = 0; c < chunks; ++c) {
+            const double s_start = r_start + dur * (static_cast<double>(c) / chunks);
+            const double s_end = (c + 1 == chunks)
+                ? r_end : r_start + dur * (static_cast<double>(c + 1) / chunks);
+
+            while (seq_cursor < seq.size() && seq[seq_cursor].h < s_start) ++seq_cursor;
+            size_t seq_end = seq_cursor;
+            while (seq_end < seq.size() &&
+                   (c + 1 == chunks ? seq[seq_end].h <= s_end : seq[seq_end].h < s_end)) {
+                ++seq_end;
+            }
+            const int seg_notes = static_cast<int>(seq_end - seq_cursor);
+            seq_cursor = seq_end;
+
+            SectionAnalysis sec;
+            sec.start = s_start;
+            sec.end = s_end;
+            sec.notes = seg_notes;
+
+            const size_t gi_lo = first_not_before(grid, s_start);
+            const size_t gi_hi = (c + 1 == chunks) ? first_after(grid, s_end) : first_not_before(grid, s_end);
+
+            if (seg_notes >= 4 && gi_lo < gi_hi) {
+                double sec_total_w = 0.0;
+                Vec bw(pd.dp.size(), 0.0);
+                for (size_t i = gi_lo; i < gi_hi; ++i) {
+                    sec_total_w += weights[i];
+                    if (pd.bin[i] >= 0) bw[pd.bin[i]] += weights[i];
+                }
+                if (sec_total_w > 0.0) {
+                    double raw_sec = solve_skill(bw, pd.dp, sec_total_w);
+                    const double seg_damp = std::min(1.0, static_cast<double>(seg_notes) / SECTION_MIN_NOTES);
+                    raw_sec *= map_damp * seg_damp * 0.975 * RATING_SCALE;
+                    sec.rating = rating_points(raw_sec);
+                }
+
+                double best_ws = 0.0;
+                for (int s = 0; s < NUM_SKILLSETS; ++s) {
+                    double ws_sum = 0.0;
+                    for (size_t i = gi_lo; i < gi_hi; ++i)
+                        ws_sum += weights[i] * std::max(memberships[s][i], 0.0);
+                    if (ws_sum > best_ws) {
+                        best_ws = ws_sum;
+                        sec.top_skillset = s;
+                    }
+                }
+            }
+            a.sections.push_back(sec);
+        }
     }
     return a;
 }
@@ -1660,6 +1745,14 @@ int main(int argc, char** argv) {
         if (graph) {
             print_array("grid", a.grid);
             print_array("graph", a.graph);
+            std::printf(",\n  \"sections\": [");
+            for (size_t i = 0; i < a.sections.size(); ++i) {
+                const auto& sec = a.sections[i];
+                const char* sk = sec.top_skillset >= 0 ? xdc1::SKILLSETS[sec.top_skillset] : "";
+                std::printf("%s{\"start\": %.3f, \"end\": %.3f, \"rating\": %.4f, \"notes\": %d, \"skillset\": \"%s\"}",
+                            i ? ", " : "", sec.start, sec.end, sec.rating, sec.notes, sk);
+            }
+            std::printf("]");
         }
         std::printf("\n}\n");
     } catch (const std::exception& e) {

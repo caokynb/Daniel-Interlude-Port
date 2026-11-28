@@ -99,6 +99,27 @@ def should_commit_calculation_result(
     return connection_phase == "ready" and active_map == calc_map
 
 
+def find_active_section(
+    sections: list[dict[str, Any]] | None,
+    song_time_ms: float,
+    rate: float = 1.0,
+) -> tuple[int, dict[str, Any]] | None:
+    """Return (index, section) containing song_time_ms at clock rate, or None during breaks."""
+    if not sections:
+        return None
+    adj_time = float(song_time_ms) / (rate if rate > 0 else 1.0)
+    for idx, sec in enumerate(sections):
+        if sec["start"] <= adj_time <= sec["end"]:
+            return idx, sec
+    return None
+
+
+def format_time_ms(ms: float) -> str:
+    """Format milliseconds (clamped >= 0) as m:ss."""
+    total_s = max(0, int(round(ms / 1000.0)))
+    return f"{total_s // 60}:{total_s % 60:02d}"
+
+
 def compute_interlude_chart(
     game_dir: str,
     chart_hash: str,
@@ -112,7 +133,7 @@ def compute_interlude_chart(
         raise ValueError(f"Not a 4k map (keycount={keys})")
 
     if notes is not None:
-        raw_notes = [(int(n[0]), int(n[1]), int(n[2])) for n in notes]
+        raw_notes = [(int(n[0]), float(n[1]), float(n[2])) for n in notes]
         return algorithm.calculate_notes(raw_notes, keys, rate=rate, ln=effective_ln)
 
     loaded = interlude_db.load_chart_notes(game_dir, chart_hash)

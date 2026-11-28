@@ -149,6 +149,18 @@ def run_xdc1(note_seq):
     skillsets_raw = {k: dan_scale.points_to_raw(v) for k, v in out["skillsets"].items()}
     graph = np.asarray(out["graph"], dtype=float)
     strain_rested = dan_scale.POINTS_C * np.expm1(graph / dan_scale.POINTS_A) / dan_scale.STRAIN_TO_RAW
+    sections = []
+    for sec in out.get("sections", []):
+        sec_raw = dan_scale.points_to_raw(sec["rating"])
+        sec_dan = dan_scale.to_dan(sec_raw) if sec_raw > 0 else 0.0
+        sections.append({
+            "start": float(sec["start"]) - offset,
+            "end": float(sec["end"]) - offset,
+            "dan": sec_dan,
+            "rating_raw": sec_raw,
+            "notes": int(sec.get("notes", 0)),
+            "skillset": sec.get("skillset") or "",
+        })
     return {
         "rating": dan_scale.to_dan(raw),
         "rating_rice": dan_scale.to_dan(raw_rice),
@@ -157,6 +169,7 @@ def run_xdc1(note_seq):
         "skillsets_raw": skillsets_raw,
         "grid": np.asarray(out["grid"], dtype=float) - offset,
         "strain_rested": strain_rested,
+        "sections": sections,
     }
 
 
@@ -237,6 +250,7 @@ def calculate_notes(
             "rice": result["rating_rice"],
             "skillsets": result["skillsets"],
             "skillsets_raw": result["skillsets_raw"],
+            "sections": result["sections"],
         },
     )
 

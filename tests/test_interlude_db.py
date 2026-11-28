@@ -102,3 +102,24 @@ def test_sub_ms_precision_prevents_high_rate_chord_collapse():
     dan_col, _, _, _ = algorithm.calculate_notes(chord_collapsed, keycount=4, rate=3.0, ln=True)
     assert det_sub["rating_raw"] > 0.0
     assert abs(dan_sub - dan_col) > 0.01
+
+
+def test_per_section_xdc1_splits_breaks_and_rates_segments():
+    # Easy 6s intro (200ms spacing = 5 NPS) + 3s break + hard 6s stream (40ms spacing = 25 NPS)
+    easy = [(i % 4, 1000 + i * 200, -1) for i in range(30)]       # 1000..6800
+    hard = [(i % 4, 10000 + i * 40, -1) for i in range(150)]     # 10000..15960
+    overall_dan, _, _, details = algorithm.calculate_notes(easy + hard, keycount=4, rate=1.0, ln=True)
+    sections = details["sections"]
+    assert len(sections) == 2
+    assert sections[0]["start"] == pytest.approx(1000.0, abs=1.0)
+    assert sections[1]["start"] == pytest.approx(10000.0, abs=1.0)
+    assert sections[1]["dan"] > sections[0]["dan"]
+    assert sections[1]["dan"] >= overall_dan
+    assert sections[1]["skillset"] != ""
+
+    # Uniform 24s run splits into 2 equal <=12s sections with ratings matching overall
+    uniform = [(i % 4, 500 + i * 50, -1) for i in range(480)]    # 500..24450
+    u_dan, _, _, u_det = algorithm.calculate_notes(uniform, keycount=4, rate=1.0, ln=True)
+    u_secs = u_det["sections"]
+    assert len(u_secs) == 2
+    assert all(abs(sec["dan"] - u_dan) < 0.35 for sec in u_secs)

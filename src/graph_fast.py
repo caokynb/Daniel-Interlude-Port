@@ -17,6 +17,7 @@ MIN_BREAK_MS = 2000     # Breaks shorter than this get interpolated through
 
 PAUSE_LINE_COLOR = "#FF3B3B"
 PAUSE_LINE_WIDTH = 2
+SECTION_LINE_COLOR = "#2B2B2B"
 
 
 def _hex_to_rgb(h):
@@ -65,6 +66,7 @@ class FastGraph:
         self._last_split_px = -1
         self._visible = True
         self._pause_line_items = []
+        self._section_line_items = []
 
     # --- Public API ---
 
@@ -90,6 +92,7 @@ class FastGraph:
         self._rebuild_images()
         self._last_split_px = -1
         self.clear_all_pause_markers()
+        self.clear_all_section_markers()
 
     def set_color(self, hex_color):
         self._color_rgb = _hex_to_rgb(hex_color)
@@ -105,6 +108,7 @@ class FastGraph:
             self.canvas.itemconfigure(self._canvas_item, state="hidden")
         self._visible = False
         self.clear_all_pause_markers()
+        self.clear_all_section_markers()
 
     def show(self):
         if not self._visible and self._canvas_item is not None:
@@ -162,8 +166,38 @@ class FastGraph:
             self.canvas.delete(item)
         self._pause_line_items.clear()
 
+    def set_section_markers(self, sections):
+        """Draw subtle vertical dividers at section boundaries on the graph."""
+        self.clear_all_section_markers()
+        if not self._visible or not sections or self._t_max <= self._t_min:
+            return
+        duration = self._t_max - self._t_min
+        seen_x = set()
+        for sec in sections:
+            for bound in (sec["start"], sec["end"]):
+                frac = max(0.0, min((bound - self._t_min) / duration, 1.0))
+                x = max(PAD_X, min(round(PAD_X + frac * self._plot_w), self._w - 1))
+                if x <= PAD_X or x in seen_x:
+                    continue
+                seen_x.add(x)
+                item = self.canvas.create_line(
+                    x, PAD_Y_TOP, x, self._bottom_y,
+                    fill=SECTION_LINE_COLOR, width=1, dash=(3, 3), tags="section_marker",
+                )
+                self.canvas.tag_raise(item, self._canvas_item)
+                self._section_line_items.append(item)
+        for p_item in self._pause_line_items:
+            self.canvas.tag_raise(p_item)
+
+    def clear_all_section_markers(self):
+        """Remove section boundary markers. Call from main thread only."""
+        for item in self._section_line_items:
+            self.canvas.delete(item)
+        self._section_line_items.clear()
+
     def destroy(self):
         self.clear_all_pause_markers()
+        self.clear_all_section_markers()
         if self._canvas_item is not None:
             self.canvas.delete(self._canvas_item)
             self._canvas_item = None

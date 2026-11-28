@@ -53,11 +53,11 @@ MODE_FULL = 2
 MODE_NAMES = ["compact", "statistics", "full"]
 
 GRAPH_HEIGHT = 250
-BAR_HEIGHT = 120
+BAR_HEIGHT = 152
 WINDOW_WIDTH = 650
 
-COMPACT_HEIGHT = 65
-STATISTICS_HEIGHT = 120
+COMPACT_HEIGHT = 98
+STATISTICS_HEIGHT = 152
 FULL_HEIGHT = GRAPH_HEIGHT + BAR_HEIGHT
 
 COMPACT_WIDTH = 550
@@ -88,6 +88,8 @@ def _font_size(size):
 
 FONT_PREFIX = ("Segoe UI Semibold", _font_size(30))
 FONT_DAN = ("Segoe UI Bold", _font_size(45))
+FONT_LIVE = ("Segoe UI Semibold", _font_size(27))
+FONT_LIVE_META = ("Segoe UI", _font_size(21))
 FONT_SKILLSET = ("Segoe UI Semibold", _font_size(29))
 FONT_CONNECTION = ("Segoe UI Semibold", _font_size(18))
 
@@ -181,6 +183,7 @@ _last_loading_dot = 0.0
 
 current_strain_data = None
 current_skillset_data = None
+current_sections = []
 connection_phase = "connecting"
 source_name = "tosu"  # who is feeding map data: "tosu", "osu!", or "Interlude"
 arbiter = source_arbiter.SourceArbiter()
@@ -256,10 +259,12 @@ canvas.pack(expand=True, fill="both")
 graph = FastGraph(canvas, GRAPH_HEIGHT, WINDOW_WIDTH)
 
 text_items = []
+live_items = []
 skillset_items = []
 accent_bar = None
 current_bar_color = "#333333"
 _connection_items = []
+_last_live_key = None
 
 
 # --- Drawing helpers ---
@@ -350,11 +355,16 @@ def _clear_connection_screen():
 
 
 def _clear_normal_ui():
-    global text_items, skillset_items, accent_bar
+    global text_items, live_items, skillset_items, accent_bar, _last_live_key
 
     for item in text_items:
         canvas.delete(item)
     text_items.clear()
+
+    for item in live_items:
+        canvas.delete(item)
+    live_items.clear()
+    _last_live_key = None
 
     for item in skillset_items:
         canvas.delete(item)
@@ -368,7 +378,11 @@ def _clear_normal_ui():
 
 
 def _clear_invalid_ui():
-    global skillset_items
+    global live_items, skillset_items, _last_live_key
+    for item in live_items:
+        canvas.delete(item)
+    live_items.clear()
+    _last_live_key = None
     for item in skillset_items:
         canvas.delete(item)
     skillset_items.clear()
@@ -399,7 +413,7 @@ def draw_skillsets(skillset_data, color):
         return
 
     skillset_str = ", ".join(key.capitalize() for key, _ in top3)
-    y = _get_text_y_offset() + 80
+    y = _get_text_y_offset() + 118
     skillset_items += draw_text(14, y, skillset_str, "#FFFFFF", FONT_SKILLSET)
 
 
@@ -457,7 +471,7 @@ def update_dan_text(dan_label, dan_numeric):
 
     bar = draw_accent_bar()
     y_off = _get_text_y_offset()
-    y = y_off + 28
+    y = y_off + 26
     prefix_y = y + PREFIX_Y_OFFSET
 
     prefix = draw_text(14, prefix_y, "Est. Dan:", PREFIX_FILL, FONT_PREFIX)
@@ -502,6 +516,89 @@ def update_dan_text(dan_label, dan_numeric):
         if not is_outlined_text(dan_label):
             canvas.itemconfig(dan_items[-1], fill=fill)
 
+    with lock:
+        live_ms = _frozen_interp_ms if _paused else _ws_song_time_ms
+        live_rate = current_rate
+    update_live_section_ui(live_ms, live_rate, force=True)
+
+
+def update_live_section_ui(song_time_ms, rate, force=False):
+    """Draw the live per-section Dan row for the active playback position."""
+    global live_items, _last_live_key
+
+    if connection_phase != "ready":
+        return
+
+    with lock:
+        sections = list(current_sections)
+
+    if loading or _last_dan_label in ("Invalid Beatmap", ".", "..", "...") or not sections:
+        key = ("idle", current_mode, loading)
+        if not force and key == _last_live_key:
+            return
+        _last_live_key = key
+        for item in live_items:
+            canvas.delete(item)
+        live_items.clear()
+        if not loading and _last_dan_label == "Invalid Beatmap":
+            return
+        y = _get_text_y_offset() + 72
+        live_items.extend(draw_text(14, y, "Live: --", "#666666", FONT_LIVE_META))
+        return
+
+    match = source_arbiter.find_active_section(sections, song_time_ms, rate)
+    key = (match[0] if match is not None else "break", current_mode, round(rate, 3))
+    if not force and key == _last_live_key:
+        return
+    _last_live_key = key
+
+    for item in live_items:
+        canvas.delete(item)
+    live_items.clear()
+
+    y = _get_text_y_offset() + 72
+    prefix = draw_text(14, y + 1, "Live:", "#BBBBBB", FONT_LIVE_META)
+    live_items.extend(prefix)
+    bbox = canvas.bbox(prefix[-1])
+    xpos = (bbox[2] if bbox else 64) + 8
+
+    if match is None:
+        live_items.extend(draw_text(xpos, y, "Break", "#777777", FONT_LIVE))
+        return
+
+    sec_idx, sec = match
+    sec_dan = sec["dan"]
+    if sec_dan > 0:
+        lbl, num = get_dan_from_diff(sec_dan)
+    else:
+        lbl, num = f"<{ORDER[0]} Low", "N/A"
+
+    if lbl.startswith("<"):
+        fill = "#7DF0FF"
+    else:
+        base = lbl.split()[0]
+        fill = DAN_COLORS.get(base, "#FFFFFF")
+
+    if is_outlined_text(lbl):
+        dan_items = draw_outline_text(xpos, y, lbl, fill="#000000", outline="#FFFFFF", font=FONT_LIVE)
+    else:
+        dan_items = draw_text(xpos, y, lbl, fill, FONT_LIVE)
+    live_items.extend(dan_items)
+
+    if num != "N/A":
+        db = canvas.bbox(dan_items[-1])
+        nx = (db[2] if db else xpos) + 8
+        live_items.extend(draw_text(nx, y + 1, f"({num})", "#DDDDDD", FONT_LIVE_META))
+
+    t_start_s = source_arbiter.format_time_ms(sec["start"] * rate)
+    t_end_s = source_arbiter.format_time_ms(sec["end"] * rate)
+    sk = sec.get("skillset") or ""
+    if current_mode != MODE_COMPACT and sk:
+        meta = f"[{t_start_s}-{t_end_s} · {sk.capitalize()}]"
+    else:
+        meta = f"[{t_start_s}-{t_end_s}]"
+    live_items.extend(draw_text(MODE_WIDTHS[current_mode] - 14, y + 1, meta, "#999999", FONT_LIVE_META, anchor="e"))
+
 
 def draw_ln_label():
     """Draw LN on/off on the skillset row, right-aligned; L toggles it."""
@@ -509,7 +606,7 @@ def draw_ln_label():
         return []
     eff_ln, label = source_arbiter.effective_ln_state(ln_enabled, current_no_ln)
     fill = "#FFFFFF" if eff_ln else "#888888"
-    y = _get_text_y_offset() + 80
+    y = _get_text_y_offset() + 118
     return draw_text(MODE_WIDTHS[current_mode] - 14, y, label, fill, FONT_SKILLSET, anchor="e")
 
 
@@ -522,7 +619,7 @@ def toggle_ln(event=None):
 
 
 def cycle_source_mode(event=None):
-    global connection_phase, last_state, _paused, current_map, current_no_ln, current_interlude_notes, current_screen_type
+    global connection_phase, last_state, _paused, current_map, current_no_ln, current_interlude_notes, current_screen_type, current_sections
     new_mode = arbiter.cycle_mode()
     print(f"[SourceMode] Switched to {new_mode}")
     with lock:
@@ -530,6 +627,7 @@ def cycle_source_mode(event=None):
         current_no_ln = False
         current_interlude_notes = None
         current_screen_type = None
+        current_sections = []
     last_state = None
     _paused = False
     connection_phase = "connecting"
@@ -557,7 +655,15 @@ def _apply_mode():
     canvas.configure(width=w, height=h)
 
     if current_mode == MODE_FULL:
+        with lock:
+            strain_snap = current_strain_data
+            sec_snap = list(current_sections)
+        if strain_snap is not None:
+            graph.set_data(*strain_snap)
+            graph.set_color(current_bar_color)
         graph.show()
+        if sec_snap:
+            graph.set_section_markers(sec_snap)
     else:
         graph.hide()
 
@@ -598,24 +704,27 @@ def _tick():
         loading_step += 1
         _last_loading_dot = now
 
-    if current_mode == MODE_FULL:
-        with lock:
-            ws_time = _ws_song_time_ms
-            ws_recv = _ws_receive_time
-            prev_time = _prev_song_time_ms
-            prev_recv = _prev_receive_time
-            md = current_rate
-            paused = _paused
-            frozen_ms = _frozen_interp_ms
+    with lock:
+        ws_time = _ws_song_time_ms
+        ws_recv = _ws_receive_time
+        prev_time = _prev_song_time_ms
+        prev_recv = _prev_receive_time
+        md = current_rate
+        paused = _paused
+        frozen_ms = _frozen_interp_ms
 
-        if paused:
-            graph.update_position(frozen_ms, md)
-        else:
-            real_dt = ws_recv - prev_recv
-            rate = (ws_time - prev_time) / real_dt if real_dt > 0.01 and ws_time > prev_time else 1000.0
-            rate = max(0.0, min(rate, 5000.0))
-            interpolated_ms = ws_time + rate * (now - ws_recv)
-            graph.update_position(interpolated_ms, md)
+    if paused:
+        playback_ms = frozen_ms
+    else:
+        real_dt = ws_recv - prev_recv
+        interp_rate = (ws_time - prev_time) / real_dt if real_dt > 0.01 and ws_time > prev_time else 1000.0
+        interp_rate = max(0.0, min(interp_rate, 5000.0))
+        playback_ms = ws_time + interp_rate * (now - ws_recv)
+
+    if current_mode == MODE_FULL:
+        graph.update_position(playback_ms, md)
+
+    update_live_section_ui(playback_ms, md)
 
     root.after(16, _tick)
 
@@ -785,6 +894,8 @@ def handle_state(d):
             if connection_phase == "ready":
                 print("[WS] osu closed — no map data.")
                 last_state = None
+                with lock:
+                    current_sections = []
                 connection_phase = "waiting_map"
                 root.after(0, _clear_normal_ui)
                 root.after(0, _draw_connection_screen)
@@ -801,10 +912,12 @@ def handle_state(d):
 
 
 def on_close(ws_app, close_status_code, close_msg):
-    global connection_phase, last_state, _paused
+    global connection_phase, last_state, _paused, current_sections
     print(f"[Source] Disconnected from {source_name}.")
     last_state = None
     _paused = False
+    with lock:
+        current_sections = []
     connection_phase = "connecting"
     root.after(0, _clear_normal_ui)
     root.after(0, _draw_connection_screen)
@@ -828,7 +941,7 @@ def read_rate(d):
 
 def calculation_loop():
     global last_state, loading, loading_step
-    global current_strain_data, current_skillset_data
+    global current_strain_data, current_skillset_data, current_sections
     global _last_dan_label, _last_dan_numeric
 
     while True:
@@ -882,12 +995,14 @@ def calculation_loop():
             t_arr = np.asarray(times, dtype=float)
             d_arr = np.asarray(strain, dtype=float)
 
+            sections = details.get("sections", [])
             with lock:
                 if not source_arbiter.should_commit_calculation_result(connection_phase, current_map, mp):
                     loading = False
                     continue
                 current_strain_data = (t_arr, d_arr)
                 current_skillset_data = (details["rating_raw"], details["skillsets_raw"])
+                current_sections = sections
 
             dan_label, dan_numeric = get_dan_from_diff(rating)
 
@@ -899,18 +1014,31 @@ def calculation_loop():
                 print(f"{k:<10}: {v:.2f}")
             print(f"Rating    : {rating:.4f}")
             print(f"Rice      : {details['rice']:.4f}")
-            print(f"Dan       : {dan_label} ({dan_numeric})\n")
+            print(f"Dan       : {dan_label} ({dan_numeric})")
+            if sections:
+                print(f"[Sections] ({len(sections)})")
+                for idx, sec in enumerate(sections, 1):
+                    ts0 = source_arbiter.format_time_ms(sec["start"] * rate)
+                    ts1 = source_arbiter.format_time_ms(sec["end"] * rate)
+                    if sec["dan"] > 0:
+                        slbl, snum = get_dan_from_diff(sec["dan"])
+                    else:
+                        slbl, snum = f"<{ORDER[0]} Low", "N/A"
+                    sk = sec.get("skillset") or "-"
+                    print(f"  {idx:>2}. {ts0}-{ts1} | {slbl} ({snum}) | {sk}")
+            print()
 
             loading = False
             last_state = state
 
-            def _apply_calc_ui(_t=t_arr, _d=d_arr, _mp=mp, _lbl=dan_label, _num=dan_numeric):
+            def _apply_calc_ui(_t=t_arr, _d=d_arr, _sec=sections, _mp=mp, _lbl=dan_label, _num=dan_numeric):
                 if not source_arbiter.should_commit_calculation_result(connection_phase, current_map, _mp):
                     return
                 if current_mode == MODE_FULL:
                     graph.set_data(_t, _d)
                     graph.set_color(current_bar_color)
                     graph.show()
+                    graph.set_section_markers(_sec)
                 update_dan_text(_lbl, _num)
 
             root.after(0, _apply_calc_ui)
@@ -922,6 +1050,7 @@ def calculation_loop():
                     continue
                 current_skillset_data = None
                 current_strain_data = None
+                current_sections = []
             last_state = state
             print("Calculation error:", e)
             _last_dan_label = "Invalid Beatmap"
