@@ -22,7 +22,7 @@ def decode_chart_blob(blob: bytes) -> list[tuple[int, int, int]]:
     for _ in range(n_rows):
         time_ms_f, mask = struct.unpack_from("<fH", blob, offset)
         offset += 6
-        t_ms = int(round(time_ms_f))
+        t_ms = round(float(time_ms_f), 3)
 
         for col in range(16):
             if not (mask & (1 << col)):

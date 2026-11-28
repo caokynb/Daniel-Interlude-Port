@@ -19,7 +19,7 @@ public sealed record InterludeFrame(
     [property: JsonPropertyName("no_ln")] bool NoLn,
     [property: JsonPropertyName("notes")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    List<int[]>? Notes);
+    List<double[]>? Notes);
 
 public sealed record InterludeErrorFrame(
     [property: JsonPropertyName("ok")] bool Ok,
@@ -37,17 +37,17 @@ public static class NotesConverter
 
     /// <summary>
     /// Convert Interlude TimeItem&lt;byte[]&gt; rows into sorted [col, head_ms, tail_ms] tuples (tail_ms = -1 for taps).
-    /// Respects the actual keycount by iterating up to min(keys, row.Length).
+    /// Preserves sub-ms timing and respects the actual keycount by iterating up to min(keys, row.Length).
     /// </summary>
-    public static List<int[]> ConvertNoteRows(IReadOnlyList<(float TimeMs, byte[] Row)> rows, int keys)
+    public static List<double[]> ConvertNoteRows(IReadOnlyList<(float TimeMs, byte[] Row)> rows, int keys)
     {
-        var notes = new List<int[]>();
+        var notes = new List<double[]>();
         if (rows is null || rows.Count == 0 || keys <= 0)
         {
             return notes;
         }
 
-        var pendingHeads = new Dictionary<int, int>();
+        var pendingHeads = new Dictionary<int, double>();
 
         for (int i = 0; i < rows.Count; i++)
         {
@@ -57,7 +57,7 @@ public static class NotesConverter
                 continue;
             }
 
-            int tMs = (int)MathF.Round(timeMs);
+            double tMs = Math.Round((double)timeMs, 3);
             int cols = Math.Min(keys, row.Length);
 
             for (int col = 0; col < cols; col++)
@@ -69,17 +69,17 @@ public static class NotesConverter
                     case NoteHoldBody:
                         break;
                     case NoteNormal:
-                        notes.Add([col, tMs, -1]);
+                        notes.Add([col, tMs, -1.0]);
                         break;
                     case NoteHoldHead:
-                        if (pendingHeads.TryGetValue(col, out int prevHead))
+                        if (pendingHeads.TryGetValue(col, out double prevHead))
                         {
-                            notes.Add([col, prevHead, -1]);
+                            notes.Add([col, prevHead, -1.0]);
                         }
                         pendingHeads[col] = tMs;
                         break;
                     case NoteHoldTail:
-                        if (pendingHeads.Remove(col, out int headMs))
+                        if (pendingHeads.Remove(col, out double headMs))
                         {
                             notes.Add([col, headMs, tMs]);
                         }
@@ -90,7 +90,7 @@ public static class NotesConverter
 
         foreach (var kvp in pendingHeads)
         {
-            notes.Add([kvp.Key, kvp.Value, -1]);
+            notes.Add([kvp.Key, kvp.Value, -1.0]);
         }
 
         notes.Sort(static (a, b) =>

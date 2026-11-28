@@ -88,3 +88,17 @@ def test_interlude_blob_matches_origin_osu_xdc1():
     dan_osu, _, _, det_osu = algorithm.calculate(osu_path, rate=1.15, ln=True)
     assert abs(dan_blob - dan_osu) < 0.02
     assert abs(det_blob["rating_raw"] - det_osu["rating_raw"]) < 0.02
+
+
+def test_sub_ms_precision_prevents_high_rate_chord_collapse():
+    # Sub-ms timestamps from Interlude BLOBs are preserved without 1ms rounding
+    blob = _make_blob([(100.25, {0: 1}), (100.75, {1: 1})])
+    assert interlude_db.decode_chart_blob(blob) == [(0, 100.25, -1), (1, 100.75, -1)]
+
+    # At rate=3.0, a 0/1 trill spaced 1ms apart stays separated (0.333ms) rather than collapsing to a chord
+    trill_1ms = [(i % 2, 100 + i, -1) for i in range(60)]
+    dan_sub, _, _, det_sub = algorithm.calculate_notes(trill_1ms, keycount=4, rate=3.0, ln=True)
+    chord_collapsed = [(i % 2, 100 + (i // 3), -1) for i in range(60)]
+    dan_col, _, _, _ = algorithm.calculate_notes(chord_collapsed, keycount=4, rate=3.0, ln=True)
+    assert det_sub["rating_raw"] > 0.0
+    assert abs(dan_sub - dan_col) > 0.01

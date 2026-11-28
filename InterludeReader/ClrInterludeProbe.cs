@@ -156,7 +156,7 @@ public sealed class ClrInterludeProbe : IDisposable
             : hash;
 
         string cacheKey = $"{chartKey}|{modsSig}";
-        List<int[]>? notes = null;
+        List<double[]>? notes = null;
 
         if (!string.Equals(cacheKey, _lastNotesCacheKey, StringComparison.Ordinal)
             && !string.IsNullOrEmpty(chartKey)

@@ -71,8 +71,8 @@ def _resolve_xdc1_command():
 # --- Preprocessing ---
 
 def _apply_rate(t, rate):
-    """Map time at a clock rate (DT = 1.5, HT = 0.75, or any lazer rate)."""
-    return t if rate == 1.0 else int(math.floor(t / rate))
+    """Map time at a clock rate (DT = 1.5, HT = 0.75, or any rate) preserving sub-ms precision."""
+    return float(t) if rate == 1.0 else (t / rate)
 
 
 def _parse_osu_notes(file_path):
@@ -120,9 +120,10 @@ def run_xdc1(note_seq):
         )
 
     # the grid starts at 0, so negative times are shifted forward and back again after.
-    offset = max(0, -min(n[1] for n in note_seq))
+    offset = max(0.0, -min(n[1] for n in note_seq))
     lines = "".join(
-        f"{k} {h + offset} {t + offset if t >= 0 else -1}\n" for k, h, t in note_seq
+        f"{k} {h + offset:.6f} {t + offset:.6f}\n" if t >= 0 else f"{k} {h + offset:.6f} -1\n"
+        for k, h, t in note_seq
     )
 
     popen_kwargs = {

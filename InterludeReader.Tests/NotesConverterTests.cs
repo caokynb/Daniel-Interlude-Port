@@ -18,9 +18,25 @@ public class NotesConverterTests
         var result = NotesConverter.ConvertNoteRows(rows, keys: 4);
 
         Assert.Equal(3, result.Count);
-        Assert.Equal(new[] { 0, 100, -1 }, result[0]);
-        Assert.Equal(new[] { 2, 100, 300 }, result[1]);
-        Assert.Equal(new[] { 3, 200, -1 }, result[2]);
+        Assert.Equal(new double[] { 0, 100, -1 }, result[0]);
+        Assert.Equal(new double[] { 2, 100, 300 }, result[1]);
+        Assert.Equal(new double[] { 3, 200, -1 }, result[2]);
+    }
+
+    [Fact]
+    public void ConvertRows_PreservesSubMsPrecision()
+    {
+        var rows = new List<(float TimeMs, byte[] Row)>
+        {
+            (100.25f, new byte[] { 1, 0, 0, 0 }),
+            (100.75f, new byte[] { 0, 1, 0, 0 }),
+        };
+
+        var result = NotesConverter.ConvertNoteRows(rows, keys: 4);
+
+        Assert.Equal(2, result.Count);
+        Assert.Equal(new double[] { 0, 100.25, -1 }, result[0]);
+        Assert.Equal(new double[] { 1, 100.75, -1 }, result[1]);
     }
 
     [Fact]
@@ -37,7 +53,7 @@ public class NotesConverterTests
         var result = NotesConverter.ConvertNoteRows(unclosed, keys: 4);
 
         Assert.Single(result);
-        Assert.Equal(new[] { 1, 150, -1 }, result[0]);
+        Assert.Equal(new double[] { 1, 150, -1 }, result[0]);
     }
 
     [Fact]
