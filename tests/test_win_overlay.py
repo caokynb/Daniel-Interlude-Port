@@ -2,6 +2,8 @@ import json
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import win_overlay
 
@@ -43,3 +45,24 @@ def test_overlay_config_roundtrip_and_clamp(tmp_path):
         json.dump({"x": 10, "y": 20, "alpha": 0.05}, f)
     clamped = win_overlay.load_overlay_config(cfg_path)
     assert clamped["alpha"] == 0.35
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Win32 HWND style check requires Windows")
+def test_apply_overlay_styles_sets_64bit_topmost_and_click_through():
+    import ctypes
+    import tkinter as tk
+
+    root = tk.Tk()
+    try:
+        root.overrideredirect(True)
+        root.attributes("-alpha", 0.88)
+        root.update_idletasks()
+        hwnd = win_overlay.get_toplevel_hwnd(root)
+        assert win_overlay.apply_overlay_styles(hwnd, click_through=True) is True
+        ex_style = ctypes.windll.user32.GetWindowLongPtrW(hwnd, win_overlay.GWL_EXSTYLE)
+        assert ex_style & win_overlay.WS_EX_TOPMOST
+        assert ex_style & win_overlay.WS_EX_TRANSPARENT
+        assert ex_style & win_overlay.WS_EX_TOOLWINDOW
+        assert ex_style & win_overlay.WS_EX_NOACTIVATE
+    finally:
+        root.destroy()

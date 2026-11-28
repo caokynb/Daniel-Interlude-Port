@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes
 import json
 import os
 import time
@@ -48,7 +49,36 @@ def compute_ex_style(current_style: int, click_through: bool) -> int:
 def _user32():
     if os.name != "nt" or not hasattr(ctypes, "windll"):
         return None
-    return ctypes.windll.user32
+    u32 = ctypes.windll.user32
+    if not getattr(u32, "_daniel_configured", False):
+        u32.GetParent.argtypes = [wintypes.HWND]
+        u32.GetParent.restype = wintypes.HWND
+        u32.GetForegroundWindow.argtypes = []
+        u32.GetForegroundWindow.restype = wintypes.HWND
+        u32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        u32.GetAsyncKeyState.restype = ctypes.c_short
+        u32.SetWindowPos.argtypes = [
+            wintypes.HWND,
+            wintypes.HWND,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        u32.SetWindowPos.restype = wintypes.BOOL
+        if hasattr(u32, "GetWindowLongPtrW"):
+            u32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+            u32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+            u32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+            u32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+        else:
+            u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+            u32.GetWindowLongW.restype = ctypes.c_long
+            u32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+            u32.SetWindowLongW.restype = ctypes.c_long
+        u32._daniel_configured = True
+    return u32
 
 
 def get_toplevel_hwnd(window) -> int:
