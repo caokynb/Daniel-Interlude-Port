@@ -15,6 +15,7 @@ import dan_scale
 import interlude_memory
 import osu_memory
 import source_arbiter
+import win_overlay
 from graph_fast import FastGraph
 
 
@@ -203,7 +204,15 @@ current_mode = MODE_FULL
 ln_enabled = True
 
 
-# --- Window setup ---
+# --- Window / Overlay setup ---
+
+OVERLAY_MODE = "--window" not in sys.argv
+OVERLAY_CONFIG_PATH = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "overlay_config.json"))
+_overlay_cfg = win_overlay.load_overlay_config(OVERLAY_CONFIG_PATH)
+overlay_locked = OVERLAY_MODE
+_overlay_hwnd = 0
+_drag_offset = (0, 0)
+_topmost_keeper = win_overlay.TopmostKeeper(interval_s=0.5, burst_ticks=6)
 
 if os.name == "nt" and hasattr(ctypes, "windll"):
     try:
@@ -214,7 +223,15 @@ if os.name == "nt" and hasattr(ctypes, "windll"):
 root = tk.Tk()
 root.tk.call("tk", "scaling", 1.0)
 root.title("Daniel by TheBagelOfMan")
-root.geometry(f"{WINDOW_WIDTH}x{FULL_HEIGHT}")
+if OVERLAY_MODE:
+    root.overrideredirect(True)
+    root.geometry(f"{WINDOW_WIDTH}x{FULL_HEIGHT}+{_overlay_cfg['x']}+{_overlay_cfg['y']}")
+    try:
+        root.attributes("-alpha", _overlay_cfg["alpha"])
+    except Exception:
+        pass
+else:
+    root.geometry(f"{WINDOW_WIDTH}x{FULL_HEIGHT}")
 root.resizable(False, False)
 root.configure(bg=BG_COLOR)
 root.attributes("-topmost", True)
@@ -236,7 +253,11 @@ def _set_dark_title_bar(window):
 
 
 root.update_idletasks()
-_set_dark_title_bar(root)
+if OVERLAY_MODE:
+    _overlay_hwnd = win_overlay.get_toplevel_hwnd(root)
+    win_overlay.apply_overlay_styles(_overlay_hwnd, click_through=overlay_locked)
+else:
+    _set_dark_title_bar(root)
 
 _icon_path = resource_path("icon.ico")
 if os.path.exists(_icon_path):
@@ -330,16 +351,26 @@ def _draw_connection_screen():
         label = f"{source_name} connected - waiting for map data"
 
     cx, cy = MODE_WIDTHS[current_mode] // 2, MODE_HEIGHTS[current_mode] // 2
-    note = f"Source: {arbiter.mode.capitalize()} | M: switch | L: LN"
+    if OVERLAY_MODE:
+        lock_state = "Locked" if overlay_locked else "Unlocked (drag to move)"
+        note = f"Source: {arbiter.mode.capitalize()} | {lock_state}"
+        note2 = "Ctrl+Shift+M: Source | L: LN | G: Mode | O: Lock/Move"
+    else:
+        note = f"Source: {arbiter.mode.capitalize()} | M: switch | L: LN"
+        note2 = ""
     title = canvas.create_text(
-        cx, cy - (16 if note else 0),
+        cx, cy - 22,
         text=label, fill="#AAAAAA",
         font=FONT_CONNECTION, anchor="center",
     )
     _connection_items.append(title)
     if note:
         _connection_items.append(canvas.create_text(
-            cx, cy + 16, text=note, fill="#AAAAAA", font=FONT_CONNECTION, anchor="center",
+            cx, cy + 8, text=note, fill="#AAAAAA", font=FONT_CONNECTION, anchor="center",
+        ))
+    if note2:
+        _connection_items.append(canvas.create_text(
+            cx, cy + 34, text=note2, fill="#777777", font=("Segoe UI", _font_size(14)), anchor="center",
         ))
 
 
@@ -680,11 +711,66 @@ def cycle_mode(event=None):
     print(f"[Mode] Switched to {MODE_NAMES[current_mode]}")
 
 
+def toggle_overlay_lock(event=None):
+    global overlay_locked
+    if not OVERLAY_MODE:
+        return
+    overlay_locked = not overlay_locked
+    win_overlay.apply_overlay_styles(_overlay_hwnd, click_through=overlay_locked)
+    if overlay_locked:
+        canvas.configure(highlightthickness=0)
+        win_overlay.save_overlay_config(
+            OVERLAY_CONFIG_PATH, root.winfo_x(), root.winfo_y(), _overlay_cfg["alpha"]
+        )
+        print("[Overlay] Locked (click-through ON)")
+    else:
+        canvas.configure(highlightthickness=1, highlightbackground="#888888")
+        print("[Overlay] Unlocked (drag to move, Ctrl+Shift+O to lock)")
+    if connection_phase != "ready":
+        _draw_connection_screen()
+
+
+def _on_drag_start(event):
+    global _drag_offset
+    if not OVERLAY_MODE or overlay_locked:
+        return
+    _drag_offset = (event.x_root - root.winfo_x(), event.y_root - root.winfo_y())
+
+
+def _on_drag_motion(event):
+    if not OVERLAY_MODE or overlay_locked:
+        return
+    nx = event.x_root - _drag_offset[0]
+    ny = event.y_root - _drag_offset[1]
+    root.geometry(f"+{nx}+{ny}")
+
+
+def _on_drag_release(event):
+    if not OVERLAY_MODE or overlay_locked:
+        return
+    win_overlay.save_overlay_config(
+        OVERLAY_CONFIG_PATH, root.winfo_x(), root.winfo_y(), _overlay_cfg["alpha"]
+    )
+
+
+_hotkey_poller = win_overlay.GlobalHotkeyPoller({
+    win_overlay.VK_M: cycle_source_mode,
+    win_overlay.VK_L: toggle_ln,
+    win_overlay.VK_G: cycle_mode,
+    win_overlay.VK_O: toggle_overlay_lock,
+})
+
+canvas.bind("<ButtonPress-1>", _on_drag_start)
+canvas.bind("<B1-Motion>", _on_drag_motion)
+canvas.bind("<ButtonRelease-1>", _on_drag_release)
+
 root.bind("<Tab>", cycle_mode)
 root.bind("<l>", toggle_ln)
 root.bind("<L>", toggle_ln)
 root.bind("<m>", cycle_source_mode)
 root.bind("<M>", cycle_source_mode)
+root.bind("<o>", toggle_overlay_lock)
+root.bind("<O>", toggle_overlay_lock)
 
 
 # --- Tick loop ---
@@ -692,11 +778,15 @@ root.bind("<M>", cycle_source_mode)
 def _tick():
     global loading_step, _last_loading_dot
 
+    now = time.monotonic()
+
+    if OVERLAY_MODE:
+        _topmost_keeper.tick(_overlay_hwnd, now)
+        _hotkey_poller.poll()
+
     if connection_phase != "ready":
         root.after(16, _tick)
         return
-
-    now = time.monotonic()
 
     if loading and now - _last_loading_dot >= 0.4:
         dots = [".", "..", "..."]
@@ -1182,6 +1272,10 @@ def _source_loop():
 
 
 def _on_app_close():
+    if OVERLAY_MODE:
+        win_overlay.save_overlay_config(
+            OVERLAY_CONFIG_PATH, root.winfo_x(), root.winfo_y(), _overlay_cfg["alpha"]
+        )
     _source_switch_event.set()
     ws = _active_tosu_ws
     if ws is not None:

@@ -56,22 +56,31 @@ This produces `assets\InterludeReader\InterludeReader.exe`, which is called auto
 run_daniel.bat
 ```
 
-Or, to keep a console window open (useful for seeing logs):
+Daniel launches by default as a frameless, click-through **HUD overlay** (for Borderless / Windowed games). Pass `--window` to launch as a regular window instead, or `--console` to keep a console window open:
 
 ```bat
 run_daniel.bat --console
+run_daniel.bat --window
 ```
 
-The overlay window opens automatically. It will show a **"Waiting…"** screen until a supported game is detected.
+> **Interlude display mode:** Set Interlude to **Borderless** or **Windowed** in Settings → Display so Windows allows external overlays to render on top. True exclusive fullscreen bypasses Windows DWM composition.
+
+The overlay opens automatically and shows **"Waiting…"** until a supported game is detected.
 
 ---
 
 ## Keyboard shortcuts
 
-| Key | Action |
-|-----|--------|
-| `M` | Cycle source mode: **Auto → Interlude → osu!** |
-| `N` | Toggle **NoLN** (treat LNs as taps) |
+### Global hotkeys (work while playing Interlude / osu!)
+
+| Hotkey | Action |
+|--------|--------|
+| `Ctrl+Shift+O` | Toggle **Lock / Unlock** overlay (click-through ↔ drag to move) |
+| `Ctrl+Shift+M` | Cycle source mode: **Auto → Interlude → osu!** |
+| `Ctrl+Shift+L` | Toggle **LN** (on / off) |
+| `Ctrl+Shift+G` | Cycle display mode: **Compact → Statistics → Full** |
+
+*(When unlocked or in `--window` mode, `O`, `M`, `L`, `Tab` also work directly when focused.)*
 
 ### Source modes
 

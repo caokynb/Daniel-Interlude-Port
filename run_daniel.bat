@@ -9,7 +9,7 @@ if not exist "%PY_BIN%" (
   exit /b 1
 )
 if /I "%~1"=="--console" (
-  "%PY_BIN%" "%ROOT_DIR%src\daniel.py"
+  "%PY_BIN%" "%ROOT_DIR%src\daniel.py" %2 %3 %4
 ) else (
-  start "" "%PY_BIN%" "%ROOT_DIR%src\daniel.py"
+  start "" "%PY_BIN%" "%ROOT_DIR%src\daniel.py" %*
 )

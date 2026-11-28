@@ -10,3 +10,4 @@ InterludeReader.Tests/obj/
 assets/InterludeReader/
 dist/
 build/
+overlay_config.json
